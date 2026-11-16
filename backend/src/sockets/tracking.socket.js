@@ -1,0 +1,309 @@
+const db = require('../config/db');
+const { calculateHaversineDistanceKm, estimateDurationMinutes } = require('../utils/geo');
+const { PERMISSIONS } = require('../constants/permissions');
+
+const DB_SYNC_INTERVAL_MS = 5000;
+const lastDriverSyncMap = new Map();
+
+const ACTIVE_RIDE_STATES = new Set(['accepted', 'arriving', 'in_progress']);
+const PRE_PICKUP_STATES = new Set(['accepted', 'arriving']);
+
+const fetchRideContext = async (rideId) => {
+  const { rows } = await db.query(
+    `
+    SELECT
+      r.ride_id,
+      r.passenger_id,
+      r.driver_id,
+      r.ride_status,
+      rq.pickup_latitude,
+      rq.pickup_longitude,
+      rq.dropoff_latitude,
+      rq.dropoff_longitude
+    FROM rides r
+    JOIN ride_requests rq ON rq.request_id = r.request_id
+    WHERE r.ride_id = $1
+    `,
+    [Number(rideId)]
+  );
+  return rows[0] || null;
+};
+
+const replyAck = (ack, payload) => {
+  if (typeof ack === 'function') {
+    ack(payload);
+  }
+};
+
+/**
+ * تسجيل معالجات أحداث التتبع الفوري للرحلات على اتصال Socket الموثق
+ * @param {import('socket.io').Server} io
+ * @param {import('socket.io').Socket} socket
+ */
+const registerTrackingHandlers = (io, socket) => {
+  // ضم المشرفين المخولين بمشاهدة الخريطة الحية تلقائياً إلى غرفة المراقبة المركزية
+  if (socket.user.permissions.includes(PERMISSIONS.RIDES_TRACK)) {
+    socket.join('admin:live-map');
+  }
+
+  // 1. انضمام الراكب أو السائق أو المشرف إلى غرفة الرحلة ride:<rideId>
+  socket.on('ride:join', async (payload = {}, ack) => {
+    try {
+      const rideId = Number(payload.rideId ?? payload.ride_id);
+      if (!Number.isInteger(rideId) || rideId <= 0) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'INVALID_RIDE_ID', message: 'معرّف الرحلة غير صالح' }
+        });
+      }
+
+      const ride = await fetchRideContext(rideId);
+      if (!ride) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'RIDE_NOT_FOUND', message: 'الرحلة غير موجودة' }
+        });
+      }
+
+      const userId = socket.user.userId;
+      const isParticipant =
+        userId === Number(ride.passenger_id) || userId === Number(ride.driver_id);
+      const canTrackAdmin = socket.user.permissions.includes(PERMISSIONS.RIDES_TRACK);
+
+      if (!isParticipant && !canTrackAdmin) {
+        return replyAck(ack, {
+          success: false,
+          error: {
+            code: 'FORBIDDEN_RIDE_ACCESS',
+            message: 'غير مصرح لك بالانضمام إلى غرفة هذه الرحلة'
+          }
+        });
+      }
+
+      const roomName = `ride:${ride.ride_id}`;
+      await socket.join(roomName);
+
+      return replyAck(ack, {
+        success: true,
+        room: roomName,
+        ride_id: Number(ride.ride_id),
+        ride_status: ride.ride_status
+      });
+    } catch (error) {
+      return replyAck(ack, {
+        success: false,
+        error: { code: 'JOIN_ERROR', message: error.message }
+      });
+    }
+  });
+
+  // 2. استقبال إحداثيات السائق وحساب المسافة وأقصر خط والـ ETA وبثها مع الحفظ الذكي المقتصد
+  socket.on('driver:location:send', async (payload = {}, ack) => {
+    try {
+      const rideId = Number(payload.rideId ?? payload.ride_id);
+      const lat = Number(payload.lat ?? payload.latitude);
+      const lng = Number(payload.lng ?? payload.longitude);
+      const heading =
+        payload.heading !== undefined && payload.heading !== null ? Number(payload.heading) : null;
+      const speed =
+        payload.speed !== undefined && payload.speed !== null
+          ? Number(payload.speed)
+          : payload.speed_kmh !== undefined && payload.speed_kmh !== null
+            ? Number(payload.speed_kmh)
+            : null;
+
+      if (
+        !Number.isInteger(rideId) ||
+        rideId <= 0 ||
+        !Number.isFinite(lat) ||
+        lat < -90 ||
+        lat > 90 ||
+        !Number.isFinite(lng) ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'بيانات موقع السائق أو الرحلة غير صالحة' }
+        });
+      }
+
+      const ride = await fetchRideContext(rideId);
+      if (!ride) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'RIDE_NOT_FOUND', message: 'الرحلة غير موجودة' }
+        });
+      }
+
+      if (Number(ride.driver_id) !== socket.user.userId) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'FORBIDDEN_DRIVER', message: 'أنت لست السائق المخصص لهذه الرحلة' }
+        });
+      }
+
+      if (!ACTIVE_RIDE_STATES.has(ride.ride_status)) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'RIDE_NOT_ACTIVE', message: 'لا يمكن بث الموقع لرحلة غير نشطة' }
+        });
+      }
+
+      const targetLat =
+        ride.ride_status === 'in_progress'
+          ? Number(ride.dropoff_latitude)
+          : Number(ride.pickup_latitude);
+      const targetLng =
+        ride.ride_status === 'in_progress'
+          ? Number(ride.dropoff_longitude)
+          : Number(ride.pickup_longitude);
+
+      const remainingDistanceKm = calculateHaversineDistanceKm(lat, lng, targetLat, targetLng);
+      const effectiveSpeedKmh = Number.isFinite(speed) && speed >= 5 ? speed : 30;
+      const etaMinutes = estimateDurationMinutes(remainingDistanceKm, effectiveSpeedKmh);
+      const shortLine = [
+        { lat, lng },
+        { lat: targetLat, lng: targetLng }
+      ];
+
+      // الحفظ الذكي في PostgreSQL (Throttled DB Sync كل 5 ثوانٍ أو عند أول نقطة)
+      const now = Date.now();
+      const syncKey = `${socket.user.userId}:${ride.ride_id}`;
+      const lastSync = lastDriverSyncMap.get(syncKey);
+      const shouldSyncDb = !lastSync || now - lastSync.timestamp >= DB_SYNC_INTERVAL_MS;
+
+      if (shouldSyncDb) {
+        lastDriverSyncMap.set(syncKey, { timestamp: now, lat, lng });
+        await Promise.all([
+          db.query(
+            `
+            INSERT INTO driver_realtime_locations (
+              driver_id,
+              current_latitude,
+              current_longitude,
+              heading,
+              updated_at
+            )
+            VALUES ($1, $2, $3, $4, now())
+            ON CONFLICT (driver_id) DO UPDATE
+            SET current_latitude  = EXCLUDED.current_latitude,
+                current_longitude = EXCLUDED.current_longitude,
+                heading           = EXCLUDED.heading,
+                updated_at        = now()
+            `,
+            [socket.user.userId, lat, lng, heading]
+          ),
+          db.query(
+            `
+            INSERT INTO ride_tracking (ride_id, latitude, longitude, speed_kmh, heading)
+            VALUES ($1, $2, $3, $4, $5)
+            `,
+            [ride.ride_id, lat, lng, speed, heading]
+          )
+        ]);
+      }
+
+      const updatePayload = {
+        ride_id: Number(ride.ride_id),
+        driver_id: socket.user.userId,
+        lat,
+        lng,
+        heading,
+        speed_kmh: speed,
+        ride_status: ride.ride_status,
+        remaining_distance_km: remainingDistanceKm,
+        eta_minutes: etaMinutes,
+        short_line: shortLine,
+        db_synced: shouldSyncDb,
+        timestamp: new Date().toISOString()
+      };
+
+      const roomName = `ride:${ride.ride_id}`;
+      io.to(roomName).to('admin:live-map').emit('ride:location:update', updatePayload);
+
+      return replyAck(ack, {
+        success: true,
+        data: updatePayload
+      });
+    } catch (error) {
+      return replyAck(ack, {
+        success: false,
+        error: { code: 'LOCATION_SEND_ERROR', message: error.message }
+      });
+    }
+  });
+
+  // 3. بث موقع الراكب اللحظي للسائق قبل الانطلاق لتسهيل الوصول لنقطة الالتقاء (Pickup Point)
+  socket.on('passenger:location:send', async (payload = {}, ack) => {
+    try {
+      const rideId = Number(payload.rideId ?? payload.ride_id);
+      const lat = Number(payload.lat ?? payload.latitude);
+      const lng = Number(payload.lng ?? payload.longitude);
+
+      if (
+        !Number.isInteger(rideId) ||
+        rideId <= 0 ||
+        !Number.isFinite(lat) ||
+        lat < -90 ||
+        lat > 90 ||
+        !Number.isFinite(lng) ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'إحداثيات الراكب غير صالحة' }
+        });
+      }
+
+      const ride = await fetchRideContext(rideId);
+      if (!ride || Number(ride.passenger_id) !== socket.user.userId) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'FORBIDDEN_PASSENGER', message: 'غير مصرح لك ببث موقع الراكب لهذه الرحلة' }
+        });
+      }
+
+      if (!PRE_PICKUP_STATES.has(ride.ride_status)) {
+        return replyAck(ack, {
+          success: false,
+          error: {
+            code: 'PICKUP_ALREADY_COMPLETED',
+            message: 'بث موقع الراكب متاح فقط قبل بدء التحرك (accepted / arriving)'
+          }
+        });
+      }
+
+      const passengerUpdate = {
+        ride_id: Number(ride.ride_id),
+        passenger_id: socket.user.userId,
+        lat,
+        lng,
+        timestamp: new Date().toISOString()
+      };
+
+      io.to(`ride:${ride.ride_id}`).emit('passenger:location:update', passengerUpdate);
+
+      return replyAck(ack, {
+        success: true,
+        data: passengerUpdate
+      });
+    } catch (error) {
+      return replyAck(ack, {
+        success: false,
+        error: { code: 'PASSENGER_LOCATION_ERROR', message: error.message }
+      });
+    }
+  });
+};
+
+const clearTrackingSyncCache = () => {
+  lastDriverSyncMap.clear();
+};
+
+module.exports = {
+  registerTrackingHandlers,
+  clearTrackingSyncCache
+};
+
