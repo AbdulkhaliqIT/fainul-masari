@@ -1,0 +1,49 @@
+
+
+; =============================================================================
+; ملف my.ini الجاهز لمشروع «مساري» (Masari) - محافظة إب
+; استخدمه مع XAMPP أو MySQL Server 8.0 / MariaDB
+;
+; خطوات التركيب:
+;   XAMPP            : انسخ هذا المحتوى إلى  C:\xampp\mysql\my.ini  (استبدل المحتوى)
+;   MySQL 8.0        : انسخ هذا المحتوى إلى  C:\ProgramData\MySQL\MySQL Server 8.0\my.ini
+;   MariaDB (ملف مستقل): احفظه باسم my.ini داخل مجلد mariadb ثم: mariadbd --defaults-file=my.ini
+;
+; بعد التعديل: أعد تشغيل خدمة MySQL من لوحة XAMPP (Stop ثم Start) أو: mysqladmin -u root -p shutdown ثم أعد التشغيل.
+; =============================================================================
+
+[mysqld]
+; --- الترميز العربي الكامل (مهم جداً لأسماء المستخدمين والشوارع في إب) ---
+character-set-server            = utf8mb4
+collation-server               = utf8mb4_unicode_ci
+skip-character-set-client-handshake
+
+; --- المنطقة الزمنية: اليمن UTC+03:00 ---
+default-time-zone              = '+03:00'
+
+; --- محرك التخزين الافتراضي: InnoDB (يدعم المفاتيح الأجنبية والمعاملات الذرية) ---
+default-storage-engine         = InnoDB
+innodb_file_per_table          = 1
+innodb_default_row_format      = DYNAMIC
+innodb_flush_log_at_trx_commit = 1
+foreign_key_checks             = 1
+
+; --- إعدادات الشبكة ---
+port                           = 3306
+bind-address                   = 127.0.0.1
+max_connections                = 200
+
+; --- المسارات (عدّلها حسب مكان التثبيت لديك) ---
+; datadir                       = C:/xampp/mysql/data
+; tmpdir                        = C:/xampp/mysql/tmp
+; log_error                     = C:/xampp/mysql/data/masari-error.log
+
+[client]
+default-character-set          = utf8mb4
+port                           = 3306
+
+[mysql]
+default-character-set          = utf8mb4
+
+[mysqldump]
+default-character-set          = utf8mb4
