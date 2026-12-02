@@ -1,0 +1,609 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+
+import '../../core/constants/api_endpoints.dart';
+import '../../core/network/dio_client.dart';
+import '../../core/network/socket_service.dart';
+import '../../core/utils/geo_utils.dart';
+import '../../models/ride_models.dart';
+import '../auth/auth_controller.dart';
+import '../home/driver_home_controller.dart';
+import '../home/screens/driver_home_screen.dart';
+import 'screens/active_ride_screen.dart';
+
+/// وحدة التحكم باستقبال وتنفيذ الرحلات عبر REST API و Socket.IO
+class RideController extends GetxController {
+  final DioClient _dioClient = DioClient();
+  final SocketService _socketService = SocketService();
+  final AuthController _authController = Get.find<AuthController>();
+
+  final RxList<RideRequestModel> availableRequests = <RideRequestModel>[].obs;
+  final Rxn<ActiveRideModel> activeRide = Rxn<ActiveRideModel>();
+
+  static const double proximityThresholdMeters = 200.0;
+  static const double nearbyRequestRadiusMeters = 1500.0;
+
+  final RxBool isLoadingRequests = false.obs;
+  final RxnInt acceptingRequestId = RxnInt();
+  final RxBool isUpdatingStatus = false.obs;
+  final RxInt rideLocationBroadcastCount = 0.obs;
+
+  // حالة الاقتراب والمسافة الحية والـ ETA للرحلة النشطة
+  final RxDouble distanceToTargetMeters = 0.0.obs;
+  final RxInt etaToTargetMinutes = 1.obs;
+  final RxBool isNearPickup = false.obs;
+  final RxBool isNearDropoff = false.obs;
+
+  final Set<String> _alertedStages = <String>{};
+
+  Timer? _rideLocationTimer;
+
+  RxBool get isSocketConnected => _socketService.isConnected;
+
+  @override
+  void onInit() {
+    super.onInit();
+    _bindSocketCallbacks();
+    unawaited(initializeRideSystem());
+  }
+
+  @override
+  void onClose() {
+    _stopActiveRideLocationBroadcast();
+    super.onClose();
+  }
+
+  /// تهيئة الاتصال اللحظي وفحص الرحلة النشطة وجلب الطلبات المتاحة
+  Future<void> initializeRideSystem() async {
+    final availability =
+        _authController.currentUser.value?.availabilityStatus ?? 'offline';
+    final isOnline = availability == 'online';
+
+    await _socketService.connect(joinOnlineOnConnect: isOnline);
+
+    // 1. التحقق من وجود رحلة نشطة مسبقاً
+    final existingRide = await checkActiveRide(navigateIfFound: true);
+    if (existingRide != null) {
+      return;
+    }
+
+    // 2. إذا كان السائق متصلاً نجلب الطلبات المفتوحة المتاحة
+    if (isOnline) {
+      await fetchAvailableRequests(silent: true);
+    }
+  }
+
+  /// استدعاء عند تحول السائق إلى online
+  Future<void> onDriverWentOnline() async {
+    await _socketService.connect(joinOnlineOnConnect: true);
+    _socketService.joinDriversOnline();
+    await fetchAvailableRequests(silent: true);
+  }
+
+  /// استدعاء عند تحول السائق إلى offline
+  void onDriverWentOffline() {
+    _socketService.leaveDriversOnline();
+    availableRequests.clear();
+  }
+
+  /// التحقق من وجود رحلة نشطة عبر GET /api/v1/rides/active
+  Future<ActiveRideModel?> checkActiveRide({bool navigateIfFound = false}) async {
+    try {
+      final response = await _dioClient.get(ApiEndpoints.activeRide);
+      final body = response.data as Map<String, dynamic>;
+      final data = body['data'];
+      if (data is Map<String, dynamic>) {
+        final ride = ActiveRideModel.fromJson(data);
+        if (ride.isActive) {
+          activeRide.value = ride;
+          _socketService.joinRideRoom(ride.rideId);
+          _startActiveRideLocationBroadcast();
+          if (navigateIfFound) {
+            Get.to(() => const ActiveRideScreen());
+          }
+          return ride;
+        }
+      }
+      activeRide.value = null;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// جلب طلبات الرحلات المفتوحة عبر GET /api/v1/ride-requests/available
+  Future<void> fetchAvailableRequests({bool silent = false}) async {
+    if (isLoadingRequests.value) return;
+    isLoadingRequests.value = true;
+
+    try {
+      final response = await _dioClient.get(ApiEndpoints.availableRideRequests);
+      final body = response.data as Map<String, dynamic>;
+      final rawList = body['data'] as List<dynamic>? ?? const [];
+      availableRequests.assignAll(
+        rawList
+            .whereType<Map<String, dynamic>>()
+            .map(RideRequestModel.fromJson)
+            .toList(),
+      );
+    } catch (error) {
+      if (!silent) {
+        _showErrorSnackbar(DioClient.extractErrorMessage(error));
+      }
+    } finally {
+      isLoadingRequests.value = false;
+    }
+  }
+
+  /// قبول طلب رحلة عبر POST /api/v1/ride-requests/:id/accept والانتقال لـ ActiveRideScreen
+  Future<void> acceptRequest(RideRequestModel request) async {
+    if (acceptingRequestId.value != null) return;
+    acceptingRequestId.value = request.requestId;
+
+    try {
+      final response = await _dioClient.post(
+        ApiEndpoints.acceptRideRequest(request.requestId),
+      );
+      final body = response.data as Map<String, dynamic>;
+      final data = body['data'] as Map<String, dynamic>;
+      final ride = ActiveRideModel.fromJson(data);
+
+      activeRide.value = ride;
+      availableRequests.removeWhere((r) => r.requestId == request.requestId);
+      await _authController.updateAvailabilityLocally('on_trip');
+
+      // الانضمام لغرفة الرحلة وبث الموقع اللحظي عبر Socket.IO
+      _socketService.joinRideRoom(ride.rideId);
+      _startActiveRideLocationBroadcast();
+
+      _showSuccessSnackbar('تم قبول الرحلة بنجاح! توجه الآن لنقطة انطلاق الراكب.');
+      Get.to(() => const ActiveRideScreen());
+    } catch (error) {
+      _showErrorSnackbar(DioClient.extractErrorMessage(error));
+      await fetchAvailableRequests(silent: true);
+    } finally {
+      acceptingRequestId.value = null;
+    }
+  }
+
+  /// تحديث حالة الرحلة عبر PATCH /api/v1/rides/:id/status
+  Future<void> updateRideStatus(
+    String nextStatus, {
+    String? cancellationReason,
+  }) async {
+    final current = activeRide.value;
+    if (current == null || isUpdatingStatus.value) return;
+    isUpdatingStatus.value = true;
+
+    try {
+      final payload = <String, dynamic>{'ride_status': nextStatus};
+      if (cancellationReason != null && cancellationReason.trim().isNotEmpty) {
+        payload['cancellation_reason'] = cancellationReason.trim();
+      }
+
+      final response = await _dioClient.patch(
+        ApiEndpoints.rideStatus(current.rideId),
+        data: payload,
+      );
+      final body = response.data as Map<String, dynamic>;
+      final data = body['data'] as Map<String, dynamic>;
+      final updatedRide = ActiveRideModel.fromJson(data);
+
+      if (updatedRide.rideStatus == 'completed') {
+        await _handleRideCompleted(updatedRide);
+      } else if (updatedRide.rideStatus == 'cancelled') {
+        await _handleRideCancelled(
+          message: 'تم إلغاء الرحلة بنجاح وعادت حالتك إلى متصل',
+        );
+      } else {
+        activeRide.value = updatedRide;
+        _showSuccessSnackbar(_statusTransitionMessage(updatedRide.rideStatus));
+      }
+    } catch (error) {
+      _showErrorSnackbar(DioClient.extractErrorMessage(error));
+    } finally {
+      isUpdatingStatus.value = false;
+    }
+  }
+
+  /// بث فوري لموقع السائق الحالي عبر Socket.IO أثناء الرحلة النشطة + حساب الاقتراب الحي
+  void emitActiveRideLocationNow() {
+    final ride = activeRide.value;
+    if (ride == null || !ride.isActive) return;
+
+    double lat = DriverHomeController.defaultIbbLat;
+    double lng = DriverHomeController.defaultIbbLng;
+    double heading = 0.0;
+
+    if (Get.isRegistered<DriverHomeController>()) {
+      final homeCtrl = Get.find<DriverHomeController>();
+      lat = homeCtrl.currentLat.value;
+      lng = homeCtrl.currentLng.value;
+      heading = homeCtrl.currentHeading.value;
+    }
+
+    recalculateActiveRideProximity(lat, lng);
+
+    _socketService.sendDriverLocation(
+      rideId: ride.rideId,
+      latitude: lat,
+      longitude: lng,
+      heading: heading,
+      speedKmh: 35,
+    );
+    rideLocationBroadcastCount.value += 1;
+  }
+
+  /// حساب المسافة الحقيقية (Haversine) والـ ETA وإطلاق تنبيه الاقتراب (< 200 متر)
+  void recalculateActiveRideProximity(double driverLat, double driverLng) {
+    final ride = activeRide.value;
+    if (ride == null || !ride.isActive) {
+      isNearPickup.value = false;
+      isNearDropoff.value = false;
+      return;
+    }
+
+    final isDropoffStage = ride.rideStatus == 'in_progress';
+    final targetLat =
+        isDropoffStage ? ride.dropoffLatitude : ride.pickupLatitude;
+    final targetLng =
+        isDropoffStage ? ride.dropoffLongitude : ride.pickupLongitude;
+
+    final distMeters = GeoUtils.calculateDistanceMeters(
+      driverLat,
+      driverLng,
+      targetLat,
+      targetLng,
+    );
+    distanceToTargetMeters.value = distMeters;
+    etaToTargetMinutes.value = GeoUtils.estimateEtaMinutes(distMeters);
+
+    final nearPickupNow =
+        ride.rideStatus == 'accepted' && distMeters <= proximityThresholdMeters;
+    final nearDropoffNow = ride.rideStatus == 'in_progress' &&
+        distMeters <= proximityThresholdMeters;
+
+    isNearPickup.value = nearPickupNow;
+    isNearDropoff.value = nearDropoffNow;
+
+    if (nearPickupNow) {
+      _triggerLocalProximityAlert(
+        stageKey: '${ride.rideId}:pickup',
+        title: 'أنت قريب جداً من موقع الراكب',
+        message:
+            'أنت قريب جداً من موقع الراكب - تبعد ${distMeters.round()} متر',
+      );
+    } else if (nearDropoffNow) {
+      _triggerLocalProximityAlert(
+        stageKey: '${ride.rideId}:dropoff',
+        title: 'أوشكت على الوصول للوجهة',
+        message: 'أنت قريب جداً من الوجهة - تبعد ${distMeters.round()} متر',
+      );
+    }
+  }
+
+  /// استخراج الطلبات الواردة القريبة من السائق (< 1.5 كم) لعرضها على الخريطة
+  List<(RideRequestModel, double)> getNearbyRequests(
+    double driverLat,
+    double driverLng,
+  ) {
+    final nearby = <(RideRequestModel, double)>[];
+    for (final req in availableRequests) {
+      final dist = GeoUtils.calculateDistanceMeters(
+        driverLat,
+        driverLng,
+        req.pickupLatitude,
+        req.pickupLongitude,
+      );
+      if (dist <= nearbyRequestRadiusMeters) {
+        nearby.add((req, dist));
+      }
+    }
+    nearby.sort((a, b) => a.$2.compareTo(b.$2));
+    return nearby;
+  }
+
+  void _triggerLocalProximityAlert({
+    required String stageKey,
+    required String title,
+    required String message,
+  }) {
+    if (_alertedStages.contains(stageKey)) return;
+    _alertedStages.add(stageKey);
+
+    // تنبيه صوتي + اهتزاز فوري
+    HapticFeedback.heavyImpact();
+    SystemSound.play(SystemSoundType.alert);
+
+    Get.snackbar(
+      title,
+      message,
+      snackPosition: SnackPosition.TOP,
+      duration: const Duration(seconds: 5),
+      backgroundColor: const Color(0xFFD97706),
+      colorText: Colors.white,
+      margin: const EdgeInsets.all(14),
+      borderRadius: 14,
+      icon: const Icon(Icons.notifications_active_rounded, color: Colors.white),
+    );
+  }
+
+  void _bindSocketCallbacks() {
+    _socketService.onNewRideRequest = (data) {
+      try {
+        final req = RideRequestModel.fromJson(data);
+        final exists = availableRequests.any((r) => r.requestId == req.requestId);
+        if (!exists) {
+          availableRequests.insert(0, req);
+          _showIncomingRequestBanner(req);
+        }
+      } catch (_) {}
+    };
+
+    _socketService.onRideRequestTaken = (data) {
+      final takenId = int.tryParse((data['request_id'] ?? '').toString());
+      if (takenId != null) {
+        availableRequests.removeWhere((r) => r.requestId == takenId);
+      }
+    };
+
+    _socketService.onRideStatusUpdated = (data) {
+      try {
+        final updated = ActiveRideModel.fromJson(data);
+        if (activeRide.value?.rideId != updated.rideId) return;
+
+        if (updated.rideStatus == 'cancelled') {
+          unawaited(
+            _handleRideCancelled(
+              message: updated.cancelledBy == 'passenger'
+                  ? 'قام الراكب بإلغاء الرحلة، عادت حالتك إلى متصل'
+                  : 'تم إلغاء الرحلة',
+            ),
+          );
+        } else if (updated.rideStatus == 'completed') {
+          // يتم التعامل معها غالباً من استجابة REST، هنا نحمي من التحديث المزدوج
+          if (activeRide.value != null) {
+            unawaited(_handleRideCompleted(updated));
+          }
+        } else {
+          activeRide.value = updated;
+        }
+      } catch (_) {}
+    };
+
+    _socketService.onDriverNearPickup = (data) {
+      final meters = (data['distance_meters'] ?? 0).toString();
+      final rideId = data['ride_id']?.toString() ?? '0';
+      isNearPickup.value = true;
+      _triggerLocalProximityAlert(
+        stageKey: '$rideId:pickup',
+        title: 'أنت قريب جداً من موقع الراكب',
+        message: 'أنت قريب جداً من موقع الراكب - تبعد $meters متر',
+      );
+    };
+
+    _socketService.onDriverNearDropoff = (data) {
+      final meters = (data['distance_meters'] ?? 0).toString();
+      final rideId = data['ride_id']?.toString() ?? '0';
+      isNearDropoff.value = true;
+      _triggerLocalProximityAlert(
+        stageKey: '$rideId:dropoff',
+        title: 'أوشكت على الوصول للوجهة',
+        message: 'أنت قريب جداً من الوجهة - تبعد $meters متر',
+      );
+    };
+  }
+
+  void _startActiveRideLocationBroadcast() {
+    _stopActiveRideLocationBroadcast();
+    rideLocationBroadcastCount.value = 0;
+    emitActiveRideLocationNow();
+    _rideLocationTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (activeRide.value != null && activeRide.value!.isActive) {
+        emitActiveRideLocationNow();
+      } else {
+        _stopActiveRideLocationBroadcast();
+      }
+    });
+  }
+
+  void _stopActiveRideLocationBroadcast() {
+    _rideLocationTimer?.cancel();
+    _rideLocationTimer = null;
+  }
+
+  Future<void> _handleRideCompleted(ActiveRideModel completedRide) async {
+    _stopActiveRideLocationBroadcast();
+    activeRide.value = null;
+
+    // تحديث إحصائيات السائق وحالته (total_completed_rides + online) من السيرفر
+    await _authController.refreshDriverStatus(showFeedback: false);
+    _socketService.joinDriversOnline();
+    unawaited(fetchAvailableRequests(silent: true));
+
+    Get.offAll(() => const DriverHomeScreen());
+
+    // عرض ملخص الأجرة النهائية وتحصيلها
+    final finalFare = completedRide.finalFare ?? completedRide.estimatedFare;
+    final actualDist =
+        completedRide.actualDistanceKm ?? completedRide.estimatedDistanceKm;
+    final actualDur =
+        completedRide.actualDurationMinutes ?? completedRide.estimatedDurationMinutes;
+
+    Get.dialog(
+      AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        icon: Container(
+          width: 64,
+          height: 64,
+          decoration: const BoxDecoration(
+            color: Color(0xFFD1FAE5),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.check_circle_rounded,
+            color: Color(0xFF059669),
+            size: 38,
+          ),
+        ),
+        title: const Text(
+          'تم إنهاء الرحلة بنجاح',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 19),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'المبلغ المطلوب تحصيله نقداً من الراكب:',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13.5, color: Color(0xFF64748B)),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDFA),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFF99F6E4)),
+              ),
+              child: Text(
+                '${finalFare.toStringAsFixed(0)} ريال يمني',
+                style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF0F766E),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'المسافة الفعلية: ${actualDist.toStringAsFixed(2)} كم  •  المدة: $actualDur دقيقة',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+            ),
+          ],
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          FilledButton(
+            onPressed: () => Get.back(),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(160, 44),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text('تم التحصيل'),
+          ),
+        ],
+      ),
+      barrierDismissible: false,
+    );
+  }
+
+  Future<void> _handleRideCancelled({required String message}) async {
+    _stopActiveRideLocationBroadcast();
+    activeRide.value = null;
+
+    await _authController.refreshDriverStatus(showFeedback: false);
+    _socketService.joinDriversOnline();
+    unawaited(fetchAvailableRequests(silent: true));
+
+    Get.offAll(() => const DriverHomeScreen());
+    _showInfoSnackbar(message);
+  }
+
+  void _showIncomingRequestBanner(RideRequestModel req) {
+    double driverLat = DriverHomeController.defaultIbbLat;
+    double driverLng = DriverHomeController.defaultIbbLng;
+    if (Get.isRegistered<DriverHomeController>()) {
+      final homeCtrl = Get.find<DriverHomeController>();
+      driverLat = homeCtrl.currentLat.value;
+      driverLng = homeCtrl.currentLng.value;
+    }
+
+    final distToPickup = GeoUtils.calculateDistanceMeters(
+      driverLat,
+      driverLng,
+      req.pickupLatitude,
+      req.pickupLongitude,
+    );
+    final isNearby = distToPickup <= nearbyRequestRadiusMeters;
+
+    if (isNearby) {
+      HapticFeedback.heavyImpact();
+      SystemSound.play(SystemSoundType.alert);
+    }
+
+    Get.snackbar(
+      isNearby
+          ? 'طلب رحلة قريب منك على بُعد ${GeoUtils.formatDistanceArabic(distToPickup)}'
+          : 'طلب رحلة جديد من ${req.passengerName}',
+      'الراكب: ${req.passengerName} • من: ${req.pickupAddress} ← إلى: ${req.dropoffAddress}\n'
+          'المسافة: ${req.estimatedDistanceKm.toStringAsFixed(1)} كم • الأجرة: ${req.estimatedFare.toStringAsFixed(0)} ريال',
+      snackPosition: SnackPosition.TOP,
+      duration: const Duration(seconds: 6),
+      backgroundColor:
+          isNearby ? const Color(0xFF0F766E) : const Color(0xFF0F172A),
+      colorText: Colors.white,
+      margin: const EdgeInsets.all(14),
+      borderRadius: 14,
+      icon: const Icon(Icons.notifications_active_rounded,
+          color: Color(0xFF34D399)),
+    );
+  }
+
+  String _statusTransitionMessage(String status) {
+    switch (status) {
+      case 'arriving':
+        return 'تم إشعار الراكب بوصولك إلى نقطة الانطلاق';
+      case 'in_progress':
+        return 'بدأت الرحلة! نتمنى لك قيادة آمنة';
+      default:
+        return 'تم تحديث حالة الرحلة بنجاح';
+    }
+  }
+
+  void _showSuccessSnackbar(String message) {
+    Get.snackbar(
+      'نجاح',
+      message,
+      snackPosition: SnackPosition.TOP,
+      backgroundColor: const Color(0xFF0F766E),
+      colorText: Colors.white,
+      margin: const EdgeInsets.all(16),
+      borderRadius: 12,
+      icon: const Icon(Icons.check_circle_outline, color: Colors.white),
+    );
+  }
+
+  void _showInfoSnackbar(String message) {
+    Get.snackbar(
+      'إشعار الرحلة',
+      message,
+      snackPosition: SnackPosition.TOP,
+      backgroundColor: const Color(0xFF1D4ED8),
+      colorText: Colors.white,
+      margin: const EdgeInsets.all(16),
+      borderRadius: 12,
+      icon: const Icon(Icons.info_outline, color: Colors.white),
+    );
+  }
+
+  void _showErrorSnackbar(String message) {
+    Get.snackbar(
+      'تنبيه',
+      message,
+      snackPosition: SnackPosition.TOP,
+      backgroundColor: const Color(0xFFDC2626),
+      colorText: Colors.white,
+      margin: const EdgeInsets.all(16),
+      borderRadius: 12,
+      icon: const Icon(Icons.error_outline, color: Colors.white),
+    );
+  }
+}
