@@ -109,7 +109,7 @@ describe('الدفعة الثانية (Batch 2): نظام المصادقة وا�
     assert.ok(adminRes.body.data.tokens.refresh_token);
     assert.equal(adminRes.body.data.tokens.token_type, 'Bearer');
     assert.deepEqual(adminRes.body.data.user.roles, ['super_admin']);
-    assert.equal(adminRes.body.data.user.permissions.length, 24);
+    assert.equal(adminRes.body.data.user.permissions.length, 26); // ترحيل إدارة الخطوط والمخالفات
     assert.ok(adminRes.body.data.user.permissions.includes(PERMISSIONS.DRIVERS_APPROVE));
     assert.equal(adminRes.body.data.user.password_hash, undefined);
 
@@ -467,4 +467,3 @@ describe('الدفعة الثانية (Batch 2): نظام المصادقة وا�
     assert.equal(suspMeRes.body.error.code, 'ACCOUNT_NOT_ACTIVE');
   });
 });
-

@@ -57,10 +57,71 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_postgres.ps1
 powershell -ExecutionPolicy Bypass -File scripts\verify_postgres.ps1
 ```
 
+## التثبيت الجديد للوحة المدير
+
+نفّذ الأوامر التالية من جذر النسخة. البيئة المختبرة هي Node.js 24 وnpm 11 وPostgreSQL 18. أضف برنامجي `psql` و`createdb` إلى `PATH` إن لم يتعرف عليهما PowerShell.
+
+```powershell
+npm.cmd --prefix admin_dashboard ci
+npm.cmd --prefix admin_dashboard run build
+npm.cmd --prefix backend ci
+
+$env:NODE_ENV = 'development'
+$env:PORT = '3000'
+$env:DB_HOST = '127.0.0.1'
+$env:DB_PORT = '5432'
+$env:DB_USER = 'postgres'
+$env:DB_NAME = 'masari_admin_dev'
+$credential = Get-Credential -UserName $env:DB_USER -Message 'حساب PostgreSQL المحلي للتطوير'
+$env:DB_PASSWORD = $credential.GetNetworkCredential().Password
+$env:PGPASSWORD = $env:DB_PASSWORD
+$env:JWT_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(48).toString('hex'))"
+
+createdb -h $env:DB_HOST -p $env:DB_PORT -U $env:DB_USER -E UTF8 -T template0 $env:DB_NAME
+if ($LASTEXITCODE) { throw 'تعذّر إنشاء قاعدة التطوير الفارغة' }
+foreach ($file in @(
+  'database/schema.sql',
+  'database/migrations/20261122_admin_operations.sql',
+  'database/migrations/20261125_pricing_integrity.sql',
+  'database/migrations/20261202_driver_document_attachments.sql'
+)) {
+  psql -X -h $env:DB_HOST -p $env:DB_PORT -U $env:DB_USER -d $env:DB_NAME -v ON_ERROR_STOP=1 -f $file
+  if ($LASTEXITCODE) { throw "تعذّر تطبيق $file" }
+}
+Remove-Item Env:PGPASSWORD
+npm.cmd --prefix backend test
+npm.cmd --prefix backend start
+```
+
+يفتح الخادم لوحة React على `http://127.0.0.1:3000/admin/`. استخدم حسابات التطوير التي يزرعها `database/schema.sql`، وافحص الاتصال بقاعدة البيانات عبر `/health`. تختبر مجموعة الخادم تعدد الصفحات وحدود يوم عدن وتزيل بيانات اختبار التقارير عند الانتهاء. تتطلب بعض الاختبارات دور PostgreSQL محليًا يسمح بضبط `session_replication_role`. شغّل المخطط والاختبارات على قاعدة التطوير المستقلة التي أنشأتها أعلاه.
+
+## ترقية قاعدة تطوير من الخطوة السادسة
+
+ابدأ بقاعدة الخطوة السادسة التي طُبّق عليها المخطط وترحيلا 22 و25 نوفمبر. اضبط متغيرات الاتصال في المثال السابق على القاعدة المراد ترقيتها واستخدم إعدادات التشغيل المحلية المناسبة لها. أوقف خادم التطوير أثناء تطبيق الترحيل. يتطلب `psql` مصادقة PostgreSQL المحلية، مثل ضبط `PGPASSWORD` مؤقتًا كما في المثال السابق.
+
+```powershell
+npm.cmd --prefix admin_dashboard ci
+npm.cmd --prefix admin_dashboard run build
+npm.cmd --prefix backend ci
+
+psql -X -h $env:DB_HOST -p $env:DB_PORT -U $env:DB_USER -d $env:DB_NAME -v ON_ERROR_STOP=1 -f database/migrations/20261202_driver_document_attachments.sql
+if ($LASTEXITCODE) { throw 'تعذّرت ترقية قاعدة التطوير' }
+
+npm.cmd --prefix backend start
+```
+
+طبّق الترحيل الأخير وحده على القاعدة الموجودة. ينشئ جدول المرفقات الداخلية ويترك بيانات السائقين والوثائق السابقة وقراراتها كما هي. خصّص قاعدة فارغة وفق مسار التثبيت الجديد لتشغيل مجموعة اختبارات الخادم.
+
+### تجربة مرفق وثيقة سائق
+
+من حساب سائق تجريبي أرسل طلب JSON إلى `POST /api/v1/drivers/me/documents` مع `document_type` ورقم وثيقة تجريبي. أرسل البايتات داخل `file_base64` وعيّن `content_type` إلى `image/png` أو `image/jpeg` أو `application/pdf`. الحد الأقصى للمحتوى **4,194,304 بايت** قبل ترميز Base64. تُحفظ البايتات في PostgreSQL مع سجل الوثيقة.
+
+من حساب مدير مخوّل افتح «الأسطول ← مراجعة الوثائق ← فتح الوثيقة»، أو افتحها من «ملف السائق». يعرض المتصفح الصور ويتيح تنزيل PDF. يمكن التحقق من البصمة عبر قراءة المسار `GET /api/v1/admin/documents/:id/attachment` برمز مدير تجريبي. صلاحية مراجعة الوثائق مطلوبة لقراءة المحتوى. تستمر الوثائق التي سجلت باستخدام `file_url` في الإشارة إلى مضيفها الخارجي، وتخضع صلاحية تنزيلها المباشر لإعدادات ذلك المضيف.
+
 ---
 
 ## 📌 حالة المشروع ومراحله
 - [x] **المرحلة الأولى:** تصميم وتطوير والتحقق من قاعدة البيانات المركزية (PostgreSQL) — **مكتملة 100%**.
-- [ ] **المرحلة الثانية:** بناء وتوثيق الخادم المركزي `backend/` (Node.js + Express).
-- [ ] **المرحلة الثالثة:** تطوير لوحة تحكم المدير `admin_dashboard/` (React).
+- [x] **المرحلة الثانية:** بناء وتوثيق الخادم المركزي `backend/` (Node.js + Express + Socket.IO + OpenAPI 3.0.3) — **مكتملة 100% (33/33 pass)**.
+- [x] **المرحلة الثالثة:** تطوير لوحة تحكم المدير `admin_dashboard/` (Single Page Application متصلة حياً بالخادم و Socket.IO) — **مكتملة 100%**.
 - [ ] **المرحلة الرابعة:** تطوير تطبيقي الجوال `passenger_app/` و `driver_app/` (Flutter).

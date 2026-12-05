@@ -44,7 +44,13 @@ const sendPaginated = (
       page,
       limit: safeLimit,
       total,
-      total_pages: totalPages
+      total_pages: totalPages,
+      pagination: {
+        page,
+        limit: safeLimit,
+        total,
+        total_pages: totalPages
+      }
     }
   });
 };

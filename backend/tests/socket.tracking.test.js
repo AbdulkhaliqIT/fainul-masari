@@ -233,6 +233,16 @@ describe('طبقة البث والتتبع اللحظي عبر Socket.IO (Real-T
     assert.equal(sendAck2.success, true);
     assert.equal(sendAck2.data.db_synced, false);
 
+    const latest = await db.query('SELECT current_latitude,current_longitude,updated_at FROM driver_realtime_locations WHERE driver_id=$1', [driver2.user.user_id]);
+    assert.equal(Number(latest.rows[0].current_latitude), 13.9765);
+    assert.equal(Number(latest.rows[0].current_longitude), 44.1772);
+    assert.equal(new Date(latest.rows[0].updated_at).toISOString(), new Date(sendAck2.data.timestamp).toISOString());
+    const outdated = await emitWithAck(driverSocket, 'driver:location:send', {
+      rideId: 2, lat: 13.2, lng: 44.1, observed_at: '2026-01-01T00:00:00.000Z'
+    });
+    assert.equal(outdated.success, false);
+    assert.equal(outdated.error.code, 'STALE_LOCATION');
+
     // التأكد من أنه تم إدراج نقطة واحدة فقط في ride_tracking بفضل الحفظ الذكي المقتصد
     const trackCountRes = await db.query(
       'SELECT COUNT(*)::int AS cnt FROM ride_tracking WHERE tracking_id > $1',
@@ -241,4 +251,3 @@ describe('طبقة البث والتتبع اللحظي عبر Socket.IO (Real-T
     assert.equal(trackCountRes.rows[0].cnt, 1);
   });
 });
-

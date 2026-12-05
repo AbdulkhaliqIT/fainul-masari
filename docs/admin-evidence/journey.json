@@ -1,0 +1,164 @@
+{
+  "viewer": "locations/users:403",
+  "estimate": {
+    "pricing_id": 1,
+    "category_id": 1,
+    "category_code": "economy",
+    "category_name": "اقتصادي",
+    "category_description": "سيارات صالون عادية",
+    "max_capacity": 4,
+    "seat_capacity": 4,
+    "base_fare": 500,
+    "price_per_km": 200,
+    "price_per_minute": 20,
+    "minimum_fare": 700,
+    "surge_multiplier": 1,
+    "estimated_distance_km": 5.47,
+    "estimated_duration_min": 11,
+    "estimated_duration_minutes": 11,
+    "estimated_fare": 1814,
+    "short_line": [
+      [
+        13.9895,
+        44.1704
+      ],
+      [
+        13.945,
+        44.192
+      ]
+    ],
+    "currency": "YER"
+  },
+  "id": 3,
+  "ride": 3,
+  "sos": {
+    "id": 2,
+    "status": "resolved",
+    "ride": 3,
+    "actor": 1,
+    "time": "2026-11-23T15:49:53.720Z"
+  },
+  "points": [
+    {
+      "lat": 13.9667,
+      "lng": 44.1833,
+      "sent": "2026-11-23T15:49:53.913Z",
+      "stored": "2026-11-23T15:49:53.913Z",
+      "ms": 84
+    },
+    {
+      "lat": 13.9755,
+      "lng": 44.1922,
+      "sent": "2026-11-23T15:49:53.997Z",
+      "stored": "2026-11-23T15:49:53.997Z",
+      "ms": 69
+    }
+  ],
+  "stale": "409/409",
+  "walletBefore": {
+    "summary": {
+      "current_balance": 7,
+      "total_earned": 17,
+      "total_redeemed": 10,
+      "total_completed_rides": 1
+    },
+    "available_rewards": [],
+    "transactions": [
+      {
+        "transaction_id": 2,
+        "passenger_id": 5,
+        "ride_id": null,
+        "reward_id": 1,
+        "reward_title": "خصم 100 ريال",
+        "transaction_type": "redeemed",
+        "points": -10,
+        "balance_after": 7,
+        "description": "استبدال: خصم 100 ريال",
+        "created_by": null,
+        "created_at": "2026-11-23T15:44:49.490Z"
+      },
+      {
+        "transaction_id": 1,
+        "passenger_id": 5,
+        "ride_id": 1,
+        "reward_id": null,
+        "transaction_type": "earned",
+        "points": 17,
+        "balance_after": 17,
+        "description": "نقاط مكتسبة عن الرحلة رقم 1",
+        "created_by": null,
+        "created_at": "2026-11-23T15:44:49.490Z"
+      }
+    ]
+  },
+  "final": 1800,
+  "pointsEarned": {
+    "transaction_id": 3,
+    "points": 36,
+    "balance_after": 43,
+    "description": "نقاط مكتسبة عن الرحلة رقم 3"
+  },
+  "repeat": "/rides/3/status: 422 BUSINESS_RULE_VIOLATION",
+  "walletAfter": {
+    "summary": {
+      "current_balance": 43,
+      "total_earned": 53,
+      "total_redeemed": 10,
+      "total_completed_rides": 2
+    },
+    "available_rewards": [
+      {
+        "reward_id": 1,
+        "title": "خصم 100 ريال",
+        "description": "خصم 100 ريال على رحلتك القادمة",
+        "points_required": 10,
+        "discount_amount": 100,
+        "is_active": true,
+        "created_at": "2026-11-23T15:44:49.490Z",
+        "updated_at": "2026-11-23T15:44:49.490Z"
+      }
+    ],
+    "transactions": [
+      {
+        "transaction_id": 3,
+        "passenger_id": 5,
+        "ride_id": 3,
+        "reward_id": null,
+        "transaction_type": "earned",
+        "points": 36,
+        "balance_after": 43,
+        "description": "نقاط مكتسبة عن الرحلة رقم 3",
+        "created_by": null,
+        "created_at": "2026-11-23T15:49:54.138Z"
+      },
+      {
+        "transaction_id": 2,
+        "passenger_id": 5,
+        "ride_id": null,
+        "reward_id": 1,
+        "reward_title": "خصم 100 ريال",
+        "transaction_type": "redeemed",
+        "points": -10,
+        "balance_after": 7,
+        "description": "استبدال: خصم 100 ريال",
+        "created_by": null,
+        "created_at": "2026-11-23T15:44:49.490Z"
+      },
+      {
+        "transaction_id": 1,
+        "passenger_id": 5,
+        "ride_id": 1,
+        "reward_id": null,
+        "transaction_type": "earned",
+        "points": 17,
+        "balance_after": 17,
+        "description": "نقاط مكتسبة عن الرحلة رقم 1",
+        "created_by": null,
+        "created_at": "2026-11-23T15:44:49.490Z"
+      }
+    ]
+  },
+  "redemption": 33,
+  "reportRow": "1800.00",
+  "reportTotal": 3520
+}

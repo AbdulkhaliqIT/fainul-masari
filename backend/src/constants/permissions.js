@@ -29,6 +29,8 @@ const PERMISSIONS = Object.freeze({
   RIDES_VIEW: 'rides.view',
   RIDES_MANAGE: 'rides.manage',
   RIDES_TRACK: 'rides.track',
+  BUS_ROUTES_MANAGE: 'bus_routes.manage',
+  VIOLATIONS_MANAGE: 'violations.manage',
   COMPLAINTS_MANAGE: 'complaints.manage',
   LOST_ITEMS_MANAGE: 'lost_items.manage',
   SOS_MANAGE: 'sos.manage',
@@ -65,4 +67,3 @@ module.exports = Object.freeze({
   ROLES,
   PERMISSIONS
 });
-

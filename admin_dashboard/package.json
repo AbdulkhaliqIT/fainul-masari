@@ -1,0 +1,6 @@
+{
+  "name": "masari-admin", "version": "1.0.0", "private": true,
+  "scripts": {"build": "node build.mjs"},
+  "dependencies": {"react":"18.3.1","react-dom":"18.3.1", "leaflet":"1.9.4", "chart.js":"4.4.1", "lucide":"0.563.0"},
+  "devDependencies": {"esbuild":"0.25.12", "tailwindcss":"3.4.19"}
+}

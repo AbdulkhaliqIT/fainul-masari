@@ -3,9 +3,6 @@ const AppError = require('../utils/AppError');
 const { calculateHaversineDistanceKm, estimateDurationMinutes } = require('../utils/geo');
 const { logAdminAction } = require('./audit.service');
 
-// تخزين معامل الذروة الاختياري في الذاكرة لكل قاعدة تسعير للتوافق مع واجهة الـ API دون المساس ببنية جدول pricing_rules
-const ruleSurgeMultipliers = new Map();
-
 const formatCategoryRow = (row) => {
   const maxCap = Number(row.max_capacity);
   const formatted = {
@@ -25,7 +22,7 @@ const formatCategoryRow = (row) => {
 
   if (row.pricing_id) {
     const pricingId = Number(row.pricing_id);
-    const surge = ruleSurgeMultipliers.get(pricingId) ?? 1.0;
+    const surge = Number(row.surge_multiplier ?? 1);
     formatted.active_pricing = {
       pricing_id: pricingId,
       base_fare: Number(row.base_fare),
@@ -45,7 +42,7 @@ const formatCategoryRow = (row) => {
 
 const formatPricingRuleRow = (row) => {
   const pricingId = Number(row.pricing_id);
-  const surge = ruleSurgeMultipliers.get(pricingId) ?? 1.0;
+  const surge = Number(row.surge_multiplier ?? 1);
   return {
     pricing_id: pricingId,
     category_id: Number(row.category_id),
@@ -97,8 +94,9 @@ const listVehicleCategories = async ({ includeInactive = false } = {}) => {
        pr.base_fare,
        pr.price_per_km,
        pr.price_per_minute,
-       pr.minimum_fare,
-       pr.currency,
+        pr.minimum_fare,
+        pr.surge_multiplier,
+        pr.currency,
        pr.effective_from,
        (
          SELECT COUNT(*)::int
@@ -128,8 +126,9 @@ const getVehicleCategoryById = async (categoryId) => {
        pr.base_fare,
        pr.price_per_km,
        pr.price_per_minute,
-       pr.minimum_fare,
-       pr.currency,
+        pr.minimum_fare,
+        pr.surge_multiplier,
+        pr.currency,
        pr.effective_from
      FROM vehicle_categories vc
      LEFT JOIN pricing_rules pr
@@ -364,8 +363,9 @@ const estimateRideFare = async (payload) => {
        pr.base_fare,
        pr.price_per_km,
        pr.price_per_minute,
-       pr.minimum_fare,
-       pr.currency,
+        pr.minimum_fare,
+        pr.surge_multiplier,
+        pr.currency,
        fn_calculate_fare(pr.pricing_id, $1::numeric, $2::int) AS estimated_fare
      FROM vehicle_categories vc
      JOIN pricing_rules pr
@@ -386,10 +386,8 @@ const estimateRideFare = async (payload) => {
   const estimates = rows.map((row) => {
     const pricingId = Number(row.pricing_id);
     const maxCap = Number(row.max_capacity);
-    const surge = ruleSurgeMultipliers.get(pricingId) ?? 1.0;
-    const baseEstimatedFare = Number(row.estimated_fare);
-    const finalEstimatedFare =
-      surge > 1 ? Number((baseEstimatedFare * surge).toFixed(2)) : baseEstimatedFare;
+    const surge = Number(row.surge_multiplier ?? 1);
+    const finalEstimatedFare = Number(row.estimated_fare);
 
     return {
       pricing_id: pricingId,
@@ -506,18 +504,15 @@ const createPricingRule = async (adminId, payload, req) => {
 
     const { rows } = await client.query(
       `INSERT INTO pricing_rules (
-         category_id, base_fare, price_per_km, price_per_minute, minimum_fare, is_active, created_by
+         category_id, base_fare, price_per_km, price_per_minute, minimum_fare, is_active, created_by, surge_multiplier
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
-      [categoryId, baseFare, pricePerKm, pricePerMinute, minimumFare, isActive, adminId]
+      [categoryId, baseFare, pricePerKm, pricePerMinute, minimumFare, isActive, adminId, surgeMultiplier]
     );
 
     const newRow = rows[0];
     const pricingId = Number(newRow.pricing_id);
-    if (surgeMultiplier !== 1.0) {
-      ruleSurgeMultipliers.set(pricingId, surgeMultiplier);
-    }
 
     const formatted = formatPricingRuleRow({
       ...newRow,
@@ -562,6 +557,16 @@ const updatePricingRule = async (adminId, pricingId, payload, req) => {
 
     const oldRow = existingRes.rows[0];
     const oldData = formatPricingRuleRow(oldRow);
+    const financialKeys = ['base_fare', 'price_per_km', 'price_per_minute', 'minimum_fare', 'surge_multiplier'];
+    const changesPrice = financialKeys.some(key => payload[key] !== undefined &&
+      Number(payload[key]) !== Number(oldRow[key]));
+    if (changesPrice) {
+      const used = await client.query('SELECT 1 FROM ride_requests WHERE pricing_id = $1 LIMIT 1', [pricingId]);
+      if (used.rows.length) {
+        throw new AppError('هذه القاعدة مرتبطة بطلب سابق؛ أنشئ قاعدة جديدة لحماية سعر الطلبات السابقة',
+          409, 'PRICING_RULE_IN_USE');
+      }
+    }
 
     const nextBaseFare =
       payload.base_fare !== undefined ? Number(payload.base_fare) : Number(oldRow.base_fare);
@@ -613,7 +618,8 @@ const updatePricingRule = async (adminId, pricingId, payload, req) => {
            price_per_minute = $3,
            minimum_fare = $4,
            is_active = $5,
-           effective_to = $6
+            effective_to = $6,
+            surge_multiplier = $8
        WHERE pricing_id = $7
        RETURNING *`,
       [
@@ -623,13 +629,10 @@ const updatePricingRule = async (adminId, pricingId, payload, req) => {
         nextMinimumFare,
         nextIsActive,
         nextEffectiveTo,
-        pricingId
+        pricingId,
+        payload.surge_multiplier !== undefined ? Number(payload.surge_multiplier) : Number(oldRow.surge_multiplier)
       ]
     );
-
-    if (payload.surge_multiplier !== undefined) {
-      ruleSurgeMultipliers.set(Number(pricingId), Number(payload.surge_multiplier));
-    }
 
     const newData = formatPricingRuleRow({
       ...rows[0],
@@ -858,4 +861,3 @@ module.exports = {
   createLocation,
   updateLocation
 };
-

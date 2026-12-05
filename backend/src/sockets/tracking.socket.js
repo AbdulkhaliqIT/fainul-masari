@@ -111,6 +111,8 @@ const registerTrackingHandlers = (io, socket) => {
           : payload.speed_kmh !== undefined && payload.speed_kmh !== null
             ? Number(payload.speed_kmh)
             : null;
+      const observedAt = payload.observed_at || new Date().toISOString();
+      const observedTime = Date.parse(observedAt);
 
       if (
         !Number.isInteger(rideId) ||
@@ -121,6 +123,9 @@ const registerTrackingHandlers = (io, socket) => {
         !Number.isFinite(lng) ||
         lng < -180 ||
         lng > 180
+        || (payload.observed_at !== undefined &&
+            (typeof payload.observed_at !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(observedAt) ||
+             !Number.isFinite(observedTime) || observedTime > Date.now() + 60000))
       ) {
         return replyAck(ack, {
           success: false,
@@ -167,41 +172,38 @@ const registerTrackingHandlers = (io, socket) => {
         { lat: targetLat, lng: targetLng }
       ];
 
-      // الحفظ الذكي في PostgreSQL (Throttled DB Sync كل 5 ثوانٍ أو عند أول نقطة)
+      // آخر موقع يُحفظ لكل نقطة؛ التخفيف كل 5 ثوان يخص سجل مسار الرحلة فقط.
+      // يمنع شرط المقارنة في قاعدة البيانات وصول تحديث قديم بعد تحديث أحدث.
+      const { rows: saved } = await db.query(
+        `INSERT INTO driver_realtime_locations
+           (driver_id, current_latitude, current_longitude, heading, updated_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (driver_id) DO UPDATE SET
+           current_latitude = EXCLUDED.current_latitude,
+           current_longitude = EXCLUDED.current_longitude,
+           heading = EXCLUDED.heading,
+           updated_at = EXCLUDED.updated_at
+         WHERE driver_realtime_locations.updated_at < EXCLUDED.updated_at
+         RETURNING updated_at`,
+        [socket.user.userId, lat, lng, heading, observedAt]
+      );
+      if (!saved.length) {
+        return replyAck(ack, { success: false,
+          error: { code: 'STALE_LOCATION', message: 'موقع أقدم أو مكرر؛ احتُفظ بآخر موقع معروف' } });
+      }
+
       const now = Date.now();
       const syncKey = `${socket.user.userId}:${ride.ride_id}`;
       const lastSync = lastDriverSyncMap.get(syncKey);
       const shouldSyncDb = !lastSync || now - lastSync.timestamp >= DB_SYNC_INTERVAL_MS;
 
       if (shouldSyncDb) {
+        await db.query(
+          `INSERT INTO ride_tracking (ride_id, latitude, longitude, speed_kmh, heading)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [ride.ride_id, lat, lng, speed, heading]
+        );
         lastDriverSyncMap.set(syncKey, { timestamp: now, lat, lng });
-        await Promise.all([
-          db.query(
-            `
-            INSERT INTO driver_realtime_locations (
-              driver_id,
-              current_latitude,
-              current_longitude,
-              heading,
-              updated_at
-            )
-            VALUES ($1, $2, $3, $4, now())
-            ON CONFLICT (driver_id) DO UPDATE
-            SET current_latitude  = EXCLUDED.current_latitude,
-                current_longitude = EXCLUDED.current_longitude,
-                heading           = EXCLUDED.heading,
-                updated_at        = now()
-            `,
-            [socket.user.userId, lat, lng, heading]
-          ),
-          db.query(
-            `
-            INSERT INTO ride_tracking (ride_id, latitude, longitude, speed_kmh, heading)
-            VALUES ($1, $2, $3, $4, $5)
-            `,
-            [ride.ride_id, lat, lng, speed, heading]
-          )
-        ]);
       }
 
       const updatePayload = {
@@ -216,7 +218,7 @@ const registerTrackingHandlers = (io, socket) => {
         eta_minutes: etaMinutes,
         short_line: shortLine,
         db_synced: shouldSyncDb,
-        timestamp: new Date().toISOString()
+        timestamp: saved[0].updated_at
       };
 
       const roomName = `ride:${ride.ride_id}`;
@@ -306,4 +308,3 @@ module.exports = {
   registerTrackingHandlers,
   clearTrackingSyncCache
 };
-

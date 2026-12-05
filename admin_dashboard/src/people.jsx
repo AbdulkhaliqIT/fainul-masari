@@ -1,0 +1,115 @@
+import React, {useState} from 'react';
+import {Badge, Button, Card, Filters, Form, Json, Pagination, Private, Status, Table, Tabs, Title, can, date, field, note, number, request, select, useAction, useList, useResource, useUI} from './shared';
+import {useRideDetails} from './rides';
+import DriverDocument, {documentExpiry, documentStatuses, documentTypes} from './driver-documents';
+
+const roles = {super_admin:'مدير عام', users_manager:'مدير المستخدمين', drivers_manager:'مدير السائقين', rides_manager:'مدير الرحلات', reports_viewer:'مستعرض التقارير', passenger:'راكب', driver:'سائق'};
+const accountStates = {active:'نشط',suspended:'موقوف',banned:'محظور',pending:'قيد الانتظار'};
+const approvals = {pending:'قيد المراجعة',approved:'معتمد',rejected:'مرفوض',suspended:'معلّق'};
+const availability = {online:'متاح للعمل',on_trip:'في رحلة',offline:'غير متاح'};
+
+function UserDetails({id}) {
+  const profile = useResource(`/admin/users/${id}`);
+  const rides = useList('/admin/rides', {passenger_id:id});
+  const showRide = useRideDetails(), p = profile.data;
+  return <><Status resource={profile}/>{p && <Card>
+    <p>الحساب #{p.user_id}: <Private>{p.full_name}</Private> — <Badge value={p.status}/></p>
+    <p><Private>{p.phone}</Private> | <Private>{p.email}</Private></p>
+    <p>الأدوار: {p.roles?.join('، ')}</p>
+  </Card>}<h3 className="font-bold my-4">سجل رحلات الراكب</h3><Status resource={rides}/>
+    <Table rows={rides.rows} rowKey="ride_id" columns={[['الرحلة','ride_id'],['الطلب','request_id'],['الحالة',r => <Badge value={r.ride_status}/>],['التاريخ',r => date(r.created_at)],['التفاصيل',r => <Button onClick={() => showRide(r.ride_id)}>فتح</Button>]]}/><Pagination list={rides}/>
+  </>;
+}
+function RoleEditor({user, reload}) {
+  const ui = useUI();
+  return <Form id="modal-form" onSubmit={async (_, form) => {
+    const selected = new FormData(form).getAll('roles');
+    if (!selected.length) throw new Error('اختر دوراً واحداً على الأقل');
+    await request('put', `/admin/users/${user.user_id}/roles`, {role_codes:selected});
+    reload(); ui.close(); ui.notify('حُفظت الأدوار');
+  }}>{Object.entries(roles).map(([value,label]) => <label key={value} className="flex gap-2"><input type="checkbox" name="roles" value={value} defaultChecked={user.roles.includes(value)}/>{label}</label>)}</Form>;
+}
+function UsersTable() {
+  const list = useList('/admin/users'), act = useAction(), ui = useUI();
+  const create = () => act({title:'إنشاء حساب مستخدم', method:'post', path:'/admin/users', refresh:list.reload, fields:[
+    field('full_name','الاسم الكامل',{minLength:3}),field('phone','الهاتف',{minLength:7}),field('email','البريد الإلكتروني',{type:'email'}),
+    field('password','كلمة المرور',{type:'password',minLength:8}),select('role_code','الدور',Object.fromEntries(Object.entries(roles).filter(([r]) => r !== 'driver')))
+  ]});
+  return <Card>{can('users.create') && <Button id="create-user" primary onClick={create}>إنشاء حساب</Button>}
+    <Filters id="users-filters" list={list} fields={[field('search','الاسم / الهاتف / البريد'),select('role','الدور',{'':'كل الأدوار',...roles}),select('status','الحالة',{'':'كل الحالات',...accountStates})]}/><Status resource={list}/>
+    <Table id="users-table-body" rowKey="user_id" rows={list.rows} columns={[
+      ['المعرف','user_id'],['الاسم',u => <Private>{u.full_name}</Private>],['التواصل',u => <><Private>{u.phone}</Private><br/><Private>{u.email}</Private></>],
+      ['الأدوار',u => u.roles?.join('، ')],['الحالة',u => <Badge value={u.status}/>],['تاريخ التسجيل',u => date(u.created_at)],
+      ['الإجراءات',u => <div className="flex gap-2 flex-wrap">
+        <Button data-action="profile" onClick={() => ui.open({title:`حساب المستخدم #${u.user_id}`,body:<UserDetails id={u.user_id}/>})}>الحساب والسجل</Button>
+        {can('roles.manage') && <Button data-action="roles" onClick={() => ui.open({title:`أدوار المستخدم #${u.user_id}`,body:<RoleEditor user={u} reload={list.reload}/>})}>الأدوار</Button>}
+        {can('users.suspend') && u.user_id !== Auth.getUser()?.user_id && (u.status === 'active' ? ['suspended','banned'] : ['active']).map(status => <Button key={status} data-action={status} onClick={() => act({title:`${accountStates[status]} — حساب #${u.user_id}`,path:`/admin/users/${u.user_id}/status`,body:{status},refresh:list.reload})}>{accountStates[status]}</Button>)}
+      </div>]
+    ]}/><Pagination list={list}/>
+  </Card>;
+}
+function Roles() {
+  const resource = useResource('/admin/roles');
+  const rows = Array.isArray(resource.data) ? resource.data : resource.data?.roles || [];
+  return <><Status resource={resource}/><div className="grid md:grid-cols-2 gap-4">{rows.map(r => <Card key={r.role_id}><h3 className="font-bold">{r.role_name} ({r.role_code})</h3><p>{r.description}</p><p className="text-sm my-2">{r.permissions?.length || 0} صلاحية</p><div className="flex flex-wrap gap-2">{r.permissions?.map(p => <Badge key={p} value={p}/>)}</div></Card>)}</div></>;
+}
+export function Users() {
+  return <><Title>المستخدمون والأدوار</Title><Tabs tabs={[{id:'users',label:'المستخدمون والركاب',permission:'users.view',content:<UsersTable/>},{id:'roles',label:'مصفوفة الصلاحيات',permission:'roles.manage',content:<Roles/>}]}/></>;
+}
+function DriverDetails({id}) {
+  const resource = useResource(`/admin/drivers/${id}`), d = resource.data;
+  const [selected,setSelected] = useState(null);
+  const document = d?.documents?.find(item => item.document_id === selected);
+  return <><Status resource={resource}/>{d && <div className="space-y-4">
+    <p><Private>{d.full_name}</Private></p>
+    <p data-driver-approval={d.approval_status}>اعتماد حساب السائق · <Badge value={approvals[d.approval_status] || d.approval_status}/></p>
+    <p>التوفر للعمل · {availability[d.availability_status] || d.availability_status}</p>
+    <p>الرخصة <Private>{d.license_number}</Private> — انتهاء {documentExpiry(d.license_expiry)}</p>
+    {d.realtime_location && <p>آخر موقع معروف: ({d.realtime_location.current_latitude}, {d.realtime_location.current_longitude}) — {date(d.realtime_location.updated_at)}</p>}
+    <Table rows={d.vehicles} rowKey="vehicle_id" columns={[['المركبة','vehicle_id'],['اللوحة',v => <Private>{v.plate_number}</Private>],['الماركة','make'],['الحالة','status']]}/>
+    <Table id="driver-profile-documents" rows={d.documents} rowKey="document_id" columns={[
+      ['الوثيقة','document_id'],['النوع',item => documentTypes[item.document_type] || item.document_type],
+      ['حالة الوثيقة',item => <Badge value={documentStatuses[item.verification_status] || item.verification_status}/>],
+      ['سبب الرفض','rejection_reason'],['المرفق',item => <Button data-action="open-document" aria-expanded={selected === item.document_id}
+        onClick={() => setSelected(selected === item.document_id ? null : item.document_id)}>فتح الوثيقة</Button>]
+    ]}/>
+    {document && <DriverDocument key={document.document_id} record={document} driverName={d.full_name} onReviewed={resource.reload}/>}
+  </div>}</>;
+}
+function DriversTable() {
+  const list = useList('/admin/drivers'), act = useAction(), ui = useUI();
+  return <Card><Filters list={list} fields={[field('search','الاسم أو الهاتف'),select('approval_status','الاعتماد',{'':'الكل',...approvals}),select('availability_status','التوفر للعمل',{'':'الكل',...availability})]}/><Status resource={list}/>
+    <Table id="drivers-table-body" rowKey="user_id" rows={list.rows} columns={[
+      ['السائق',d => <>#{d.user_id} <Private>{d.full_name}</Private></>],['الرخصة',d => <><Private>{d.license_number}</Private><br/>{String(d.license_expiry).slice(0,10)}</>],
+      ['الاعتماد',d => <Badge value={d.approval_status}/>],['التوفر للعمل',d => <Badge value={d.availability_status}/>],
+      ['التقييم / الرحلات',d => `${d.rating_avg ?? '—'} / ${d.total_completed_rides}`],
+      ['الإجراءات',d => <div className="flex flex-wrap gap-2"><Button data-action="details" onClick={() => ui.open({title:`ملف السائق #${d.user_id}`,body:<DriverDetails id={d.user_id}/>})}>التفاصيل</Button>
+        {Object.keys(approvals).filter(s => s !== 'pending' && s !== d.approval_status && can(s === 'suspended' ? 'drivers.suspend' : 'drivers.approve')).map(s => <Button key={s} data-action={s} onClick={() => act({title:`${approvals[s]} — سائق #${d.user_id}`,path:`/admin/drivers/${d.user_id}/approval`,body:{approval_status:s},fields:s === 'rejected' ? [note()] : [],refresh:list.reload})}>{approvals[s]}</Button>)}</div>]
+    ]}/><Pagination list={list}/>
+  </Card>;
+}
+function Documents() {
+  const list = useList('/admin/documents'), {open} = useUI();
+  return <Card><Filters id="docs-filters" list={list} fields={[number('driver_id','رقم السائق',{min:1}),select('verification_status','حالة المراجعة',{'':'الكل',...documentStatuses}),select('document_type','النوع',{'':'الكل',...documentTypes})]}/><Status resource={list}/>
+    <Table id="docs-table-body" rowKey="document_id" rows={list.rows} columns={[
+      ['الوثيقة','document_id'],['السائق',d => <>#{d.driver_id} <Private>{d.driver_name}</Private></>],['النوع',d => documentTypes[d.document_type] || d.document_type],['الانتهاء',d => documentExpiry(d.expiry_date)],
+      ['المراجعة',d => <><Badge value={documentStatuses[d.verification_status] || d.verification_status}/><p>{d.rejection_reason}</p></>],
+      ['الإجراء',d => <Button data-action="open-document" onClick={() => open({
+        title:`مراجعة الوثيقة #${d.document_id}`,body:<DriverDocument record={d} driverName={d.driver_name} onReviewed={list.reload}/>
+      })}>فتح الوثيقة</Button>]
+    ]}/><Pagination list={list}/>
+  </Card>;
+}
+function Vehicles() {
+  const list = useList('/admin/vehicles'), act = useAction();
+  return <Card><Filters list={list} fields={[field('search','اللوحة أو الماركة'),field('category_code','رمز الفئة'),select('status','الحالة',{'':'الكل',active:'نشطة',inactive:'معطلة',under_maintenance:'صيانة',suspended:'موقوفة'})]}/><Status resource={list}/>
+    <Table id="vehicles-table-body" rowKey="vehicle_id" rows={list.rows} columns={[
+      ['المركبة','vehicle_id'],['السائق','driver_id'],['اللوحة',v => <Private>{v.plate_number}</Private>],['الطراز',v => `${v.make} ${v.model} (${v.manufacture_year})`],['اللون / السعة',v => `${v.color} / ${v.capacity}`],['الفئة','category_name'],['الحالة',v => <Badge value={v.status}/>],
+      ['الإجراء',v => can('vehicles.manage') && <div className="flex gap-2"><Button data-action="edit" onClick={() => act({title:`تعديل المركبة #${v.vehicle_id}`,path:`/admin/vehicles/${v.vehicle_id}`,refresh:list.reload,fields:[field('plate_number','اللوحة'),field('make','الماركة'),field('model','الطراز'),number('manufacture_year','سنة الصنع',{min:1900,step:1}),field('color','اللون'),number('capacity','السعة',{min:1,max:20,step:1})].map(f => ({...f,value:v[f.name]}))})}>تعديل البيانات</Button>
+        <Button data-action="status" onClick={() => act({title:`حالة المركبة #${v.vehicle_id}`,path:`/admin/vehicles/${v.vehicle_id}/status`,refresh:list.reload,fields:[select('status','الحالة',{active:'نشطة',inactive:'معطلة',under_maintenance:'صيانة',suspended:'موقوفة'},{value:v.status})]})}>الحالة</Button></div>]
+    ]}/><Pagination list={list}/>
+  </Card>;
+}
+export function Drivers() {
+  return <><Title>السائقون والأسطول</Title><Tabs tabs={[{id:'drivers',label:'السائقون',permission:'drivers.view',content:<DriversTable/>},{id:'docs',label:'مراجعة الوثائق',permission:'documents.review',content:<Documents/>},{id:'vehicles',label:'المركبات',permission:'vehicles.manage',content:<Vehicles/>}]}/></>;
+}

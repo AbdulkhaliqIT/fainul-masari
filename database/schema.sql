@@ -36,7 +36,7 @@ DROP TABLE IF EXISTS
     admin_audit_logs, system_settings, emergency_contacts, notifications,
     loyalty_transactions, loyalty_rewards, sos_alerts, lost_items, complaints,
     ratings, driver_realtime_locations, ride_tracking, rides, ride_requests,
-    locations, pricing_rules, driver_documents, vehicles, vehicle_categories,
+    locations, pricing_rules, driver_document_attachments, driver_documents, vehicles, vehicle_categories,
     drivers, passengers, role_permissions, user_roles, permissions, roles, users
 CASCADE;
 
@@ -239,6 +239,7 @@ CREATE TABLE pricing_rules (
     price_per_km      NUMERIC(10,2) NOT NULL CHECK (price_per_km >= 0),
     price_per_minute  NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (price_per_minute >= 0),
     minimum_fare      NUMERIC(10,2) NOT NULL,
+    surge_multiplier  NUMERIC(6,2) NOT NULL DEFAULT 1 CHECK (surge_multiplier >= 1),
     currency          CHAR(3) NOT NULL DEFAULT 'YER',
     effective_from    TIMESTAMPTZ NOT NULL DEFAULT now(),
     effective_to      TIMESTAMPTZ,
@@ -668,10 +669,10 @@ CREATE CONSTRAINT TRIGGER trg_drivers_profile_check
 -- 8.4 حساب الأجرة -----------------------------------------------------------------
 CREATE OR REPLACE FUNCTION fn_calculate_fare(p_pricing_id BIGINT, p_distance_km NUMERIC, p_duration_min INT)
 RETURNS NUMERIC(10,2) AS $$
-    SELECT GREATEST(
+    SELECT (GREATEST(
                pr.minimum_fare,
                pr.base_fare + pr.price_per_km * p_distance_km + pr.price_per_minute * COALESCE(p_duration_min, 0)
-           )::NUMERIC(10,2)
+           ) * pr.surge_multiplier)::NUMERIC(10,2)
     FROM pricing_rules pr
     WHERE pr.pricing_id = p_pricing_id;
 $$ LANGUAGE sql STABLE;

@@ -268,7 +268,14 @@ const validateUploadDocument = (req) => {
     }
   }
 
-  if (!isNonEmptyString(body.file_url) || body.file_url.trim().length > 2048) {
+  if (body.file_base64 !== undefined) {
+    if (!isNonEmptyString(body.file_base64) || !isNonEmptyString(body.content_type) || body.file_url !== undefined) {
+      errors.push({
+        field: 'file_base64',
+        message: 'أرسل الملف بصيغة Base64 مع نوع المحتوى أو أرسل رابطًا منفصلًا'
+      });
+    }
+  } else if (!isNonEmptyString(body.file_url) || body.file_url.trim().length > 2048) {
     errors.push({
       field: 'file_url',
       message: 'رابط ملف الوثيقة (file_url) مطلوب وألا يتجاوز 2048 محرفاً'
@@ -343,6 +350,15 @@ const validateUpdateLocation = (req) => {
         field: 'heading',
         message: 'اتجاه الحركة (heading) يجب أن يكون رقماً بين 0 وأقل من 360'
       });
+    }
+  }
+
+  // اختياري للتجارب والأجهزة التي تخزن النقاط مؤقتاً؛ لا يسمح بنقطة مستقبلية.
+  if (body.observed_at !== undefined) {
+    const time = Date.parse(body.observed_at);
+    if (typeof body.observed_at !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(body.observed_at) ||
+        !Number.isFinite(time) || time > Date.now() + 60000) {
+      errors.push({ field: 'observed_at', message: 'وقت الرصد يجب أن يكون ISO 8601 صالحاً وغير مستقبلي' });
     }
   }
 
@@ -429,4 +445,3 @@ module.exports = {
   validateAdminReviewDocument,
   validateAdminVehicleStatus
 };
-

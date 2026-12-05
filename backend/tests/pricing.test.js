@@ -1,3 +1,4 @@
+
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -108,6 +109,7 @@ describe('Batch 5: Pricing Engine (fn_calculate_fare), Vehicle Categories & Ibb 
       if (server) {
         await new Promise((resolve) => server.close(resolve));
       }
+      await db.pool.end();
     }
   });
 
@@ -144,7 +146,7 @@ describe('Batch 5: Pricing Engine (fn_calculate_fare), Vehicle Categories & Ibb 
     const locRes = await apiRequest('GET', '/api/v1/locations');
     assert.equal(locRes.status, 200);
     assert.equal(locRes.body.data.length, 4);
-    assert.equal(locRes.body.meta.total, 4);
+    assert.equal(locRes.body.meta.pagination.total, 4);
 
     // 3) البحث النصي في المعالم المرجعية
     const searchRes = await apiRequest('GET', `/api/v1/locations?search=${encodeURIComponent('جامعة')}`);
@@ -427,6 +429,15 @@ describe('Batch 5: Pricing Engine (fn_calculate_fare), Vehicle Categories & Ibb 
     assert.equal(updateRuleRes.status, 200);
     assert.equal(updateRuleRes.body.data.minimum_fare, 2500);
     assert.equal(updateRuleRes.body.data.surge_multiplier, 1.25);
+    // The multiplier survives a fresh service module, and SQL agrees with the estimator.
+    const persisted = await db.query('SELECT surge_multiplier, fn_calculate_fare(pricing_id, 0.1, 1) AS fare FROM pricing_rules WHERE pricing_id=$1', [rule2Id]);
+    assert.equal(Number(persisted.rows[0].surge_multiplier), 1.25);
+    assert.equal(Number(persisted.rows[0].fare), 3125);
+    delete require.cache[require.resolve('../src/services/pricing.service')];
+    const freshService = require('../src/services/pricing.service');
+    const freshEstimate = await freshService.estimateRideFare({category_id:newCategoryId,
+      pickup_lat:13.97, pickup_lng:44.18, dropoff_lat:13.97, dropoff_lng:44.18});
+    assert.equal(freshEstimate.estimates[0].estimated_fare, 3125);
 
     // 5) إضافة وتحديث معلم مرجعي جديد في محافظة إب
     const createLocRes = await apiRequest('POST', '/api/v1/admin/locations', {
@@ -483,5 +494,14 @@ describe('Batch 5: Pricing Engine (fn_calculate_fare), Vehicle Categories & Ibb 
         assert.ok(found.old_data);
       }
     }
+  });
+  it('4. Historical price integrity: used coefficients cannot change while a successor applies only to new requests', async () => {
+    const before = await db.query('SELECT fn_calculate_fare(1,5,15) AS fare');
+    const response = await apiRequest('PATCH','/api/v1/admin/pricing-rules/1',{
+      token:adminToken,body:{price_per_km:999}
+    });
+    assert.equal(response.status,409);
+    assert.equal(response.body.error.code,'PRICING_RULE_IN_USE');
+    assert.equal(Number((await db.query('SELECT fn_calculate_fare(1,5,15) AS fare')).rows[0].fare),Number(before.rows[0].fare));
   });
 });

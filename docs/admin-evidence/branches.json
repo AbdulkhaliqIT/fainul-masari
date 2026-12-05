@@ -1,0 +1,32 @@
+{
+  "passenger": "5 suspended -> active",
+  "documents": {
+    "error": "Waiting for selector `#apply-docs-filter` failed"
+  },
+  "routes": {
+    "error": "Waiting for selector `[data-action=edit]` failed"
+  },
+  "violations": "recorded -> confirmed -> suspension",
+  "audit": "مقارنة سجل التدقيق الجنائي #10 (JSONB Diff Modal)",
+  "report": {
+    "rows": [
+      [
+        "#3",
+        "1800.00"
+      ],
+      [
+        "#2",
+        "—"
+      ],
+      [
+        "#1",
+        "1720.00"
+      ]
+    ],
+    "csvMatches": false,
+    "rating": [
+      "#1",
+      "5/5"
+    ]
+  }
+}

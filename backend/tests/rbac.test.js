@@ -204,7 +204,7 @@ describe('الدفعة الثالثة (Batch 3): نظام الصلاحيات RBA
     });
     assert.equal(rolesRes.status, 200);
     assert.equal(rolesRes.body.data.roles.length, 7);
-    assert.equal(rolesRes.body.data.permissions.length, 41);
+    assert.equal(rolesRes.body.data.permissions.length, 43); // صلاحيتا الإدارة في ترحيل الخطوة السادسة
   });
 
   it('دورة حياة إدارة الموظف الإداري: الإنشاء، تحديث الأدوار، تعليق الحساب، وفحص سجل التدقيق ومشغل المنع P0001', async () => {

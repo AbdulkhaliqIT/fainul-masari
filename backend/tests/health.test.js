@@ -32,14 +32,14 @@ describe('الدفعة الأولى (Batch 1): النواة والأدوات و�
     await db.pool.end();
   });
 
-  it('GET /health يعيد حالة 200 مع 26 جدولاً ومؤشرات الـ KPIs العشرة', async () => {
+  it('GET /health يعيد حالة 200 مع 30 جدولاً بعد الترحيلات ومؤشرات الـ KPIs العشرة', async () => {
     const { status, body } = await fetchJson('/health');
 
     assert.equal(status, 200);
     assert.equal(body.success, true);
     assert.equal(body.status, 'ok');
     assert.equal(body.database.status, 'connected');
-    assert.equal(body.database.tables_count, 26);
+    assert.equal(body.database.tables_count, 30);
 
     const expectedKpiKeys = [
       'total_passengers',
@@ -63,7 +63,7 @@ describe('الدفعة الأولى (Batch 1): النواة والأدوات و�
 
     assert.equal(status, 200);
     assert.equal(body.success, true);
-    assert.equal(body.database.tables_count, 26);
+    assert.equal(body.database.tables_count, 30);
   });
 
   it('GET /api/v1/unknown-route يعيد 404 بكود الخطأ الموحد NOT_FOUND', async () => {
@@ -121,4 +121,3 @@ describe('الدفعة الأولى (Batch 1): النواة والأدوات و�
     assert.ok(Number.isInteger(durationMinutes) && durationMinutes >= 1);
   });
 });
-

@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const AppError = require('../utils/AppError');
+const { decodeDocumentAttachment } = require('../utils/documentAttachment');
 const {
   DRIVER_APPROVAL,
   DRIVER_AVAILABILITY,
@@ -486,6 +487,7 @@ const listMyDocuments = async (driverId) => {
  */
 const uploadDriverDocument = async (driverId, payload) => {
   const numericDriverId = Number(driverId);
+  const attachment = payload.file_base64 === undefined ? null : decodeDocumentAttachment(payload);
 
   return db.withTransaction(async (client) => {
     let vehicleId = null;
@@ -536,11 +538,22 @@ const uploadDriverDocument = async (driverId, payload) => {
         vehicleId,
         payload.document_type.trim(),
         docNumber,
-        payload.file_url.trim(),
+        attachment ? '' : payload.file_url.trim(),
         DOCUMENT_STATUS.PENDING,
         expiryDate
       ]
     );
+
+    const documentId = inserted[0].document_id;
+    if (attachment) {
+      await client.query(
+        'INSERT INTO driver_document_attachments (document_id, content_type, content) VALUES ($1, $2, $3)',
+        [documentId, attachment.contentType, attachment.content]
+      );
+      await client.query('UPDATE driver_documents SET file_url = $1 WHERE document_id = $2', [
+        `/api/v1/admin/documents/${documentId}/attachment`, documentId
+      ]);
+    }
 
     const { rows: fullRows } = await client.query(
       `
@@ -565,11 +578,20 @@ const uploadDriverDocument = async (driverId, payload) => {
       LEFT JOIN users vu ON vu.user_id = dd.verified_by
       WHERE dd.document_id = $1
       `,
-      [inserted[0].document_id]
+      [documentId]
     );
 
     return formatDocumentRow(fullRows[0]);
   });
+};
+
+const getDocumentAttachment = async documentId => {
+  const { rows } = await db.query(
+    'SELECT content_type, content FROM driver_document_attachments WHERE document_id = $1',
+    [documentId]
+  );
+  if (!rows.length) throw new AppError('مرفق الوثيقة المحفوظ غير موجود', 404, 'DOCUMENT_ATTACHMENT_NOT_FOUND');
+  return rows[0];
 };
 
 /**
@@ -649,7 +671,7 @@ const updateMyAvailability = async (driverId, { availability_status: targetAvail
 /**
  * تحديث الموقع اللحظي للسائق (Realtime Ping مطابق للاستعلام #8 في queries.sql)
  */
-const updateMyLocation = async (driverId, { latitude, longitude, heading = null }) => {
+const updateMyLocation = async (driverId, { latitude, longitude, heading = null, observed_at: observedAt }) => {
   const numericDriverId = Number(driverId);
   const cleanLat = Number(latitude);
   const cleanLng = Number(longitude);
@@ -681,17 +703,21 @@ const updateMyLocation = async (driverId, { latitude, longitude, heading = null 
       heading,
       updated_at
     )
-    VALUES ($1, $2, $3, $4, now())
+    VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (driver_id) DO UPDATE
     SET current_latitude  = EXCLUDED.current_latitude,
         current_longitude = EXCLUDED.current_longitude,
         heading           = EXCLUDED.heading,
-        updated_at        = now()
+        updated_at        = EXCLUDED.updated_at
+    WHERE driver_realtime_locations.updated_at < EXCLUDED.updated_at
     RETURNING driver_id, current_latitude, current_longitude, heading, updated_at
     `,
-    [numericDriverId, cleanLat, cleanLng, cleanHeading]
+    [numericDriverId, cleanLat, cleanLng, cleanHeading, observedAt || new Date().toISOString()]
   );
 
+  if (!rows.length) {
+    throw new AppError('موقع أقدم أو مكرر؛ احتُفظ بآخر موقع معروف', 409, 'STALE_LOCATION');
+  }
   const row = rows[0];
   return {
     driver_id: Number(row.driver_id),
@@ -700,6 +726,38 @@ const updateMyLocation = async (driverId, { latitude, longitude, heading = null 
     heading: row.heading !== null ? Number(row.heading) : null,
     updated_at: row.updated_at
   };
+};
+
+// قائمة مواقع مستقلة عن صفحة اعتماد السائق؛ صلاحيتها rides.track وليس drivers.view.
+const listLiveLocations = async () => {
+  const { rows } = await db.query(`
+    SELECT d.user_id AS driver_id, u.full_name, d.availability_status,
+           loc.current_latitude, loc.current_longitude, loc.updated_at,
+           v.vehicle_id, v.plate_number, trip.ride_id
+    FROM driver_realtime_locations loc
+    JOIN drivers d ON d.user_id = loc.driver_id
+    JOIN users u ON u.user_id = d.user_id
+    LEFT JOIN LATERAL (
+      SELECT ride_id, vehicle_id FROM rides WHERE driver_id = d.user_id
+      AND ride_status IN ('accepted','arriving','in_progress') ORDER BY ride_id DESC LIMIT 1
+    ) trip ON true
+    LEFT JOIN LATERAL (
+      SELECT vehicle_id, plate_number FROM vehicles
+      WHERE driver_id = d.user_id AND ((trip.ride_id IS NULL AND status = 'active') OR vehicle_id = trip.vehicle_id)
+      ORDER BY vehicle_id DESC LIMIT 1
+    ) v ON true
+    WHERE u.status = 'active'
+    ORDER BY loc.updated_at DESC
+  `);
+  return rows.map(row => ({
+    driver_id: Number(row.driver_id), full_name: row.full_name,
+    ride_id: row.ride_id == null ? null : Number(row.ride_id),
+    availability_status: row.availability_status,
+    vehicle_id: row.vehicle_id == null ? null : Number(row.vehicle_id),
+    plate_number: row.plate_number,
+    current_latitude: Number(row.current_latitude),
+    current_longitude: Number(row.current_longitude), updated_at: row.updated_at
+  }));
 };
 
 /**
@@ -1041,38 +1099,41 @@ const reviewDriverDocument = async (
 
     const oldDoc = existing[0];
 
-    await client.query(
-      `
-      UPDATE driver_documents
-      SET verification_status = $1,
-          rejection_reason = $2,
-          verified_by = $3,
-          verified_at = now()
-      WHERE document_id = $4
-      `,
-      [nextStatus, cleanRejectionReason, numericAdminId, numericDocId]
-    );
+    // Check under the row lock so a repeated decision keeps the original reviewer and audit entry.
+    if (oldDoc.verification_status !== nextStatus || oldDoc.rejection_reason !== cleanRejectionReason) {
+      await client.query(
+        `
+        UPDATE driver_documents
+        SET verification_status = $1,
+            rejection_reason = $2,
+            verified_by = $3,
+            verified_at = now()
+        WHERE document_id = $4
+        `,
+        [nextStatus, cleanRejectionReason, numericAdminId, numericDocId]
+      );
 
-    await logAdminAction(
-      {
-        adminId: numericAdminId,
-        actionType: 'REVIEW_DRIVER_DOCUMENT',
-        targetTable: 'driver_documents',
-        targetId: numericDocId,
-        oldData: {
-          verification_status: oldDoc.verification_status,
-          rejection_reason: oldDoc.rejection_reason
+      await logAdminAction(
+        {
+          adminId: numericAdminId,
+          actionType: 'REVIEW_DRIVER_DOCUMENT',
+          targetTable: 'driver_documents',
+          targetId: numericDocId,
+          oldData: {
+            verification_status: oldDoc.verification_status,
+            rejection_reason: oldDoc.rejection_reason
+          },
+          newData: {
+            driver_id: Number(oldDoc.driver_id),
+            document_type: oldDoc.document_type,
+            verification_status: nextStatus,
+            rejection_reason: cleanRejectionReason
+          },
+          req
         },
-        newData: {
-          driver_id: Number(oldDoc.driver_id),
-          document_type: oldDoc.document_type,
-          verification_status: nextStatus,
-          rejection_reason: cleanRejectionReason
-        },
-        req
-      },
-      client
-    );
+        client
+      );
+    }
 
     const { rows: fullRows } = await client.query(
       `
@@ -1309,6 +1370,34 @@ const updateVehicleStatus = async (adminId, vehicleId, { status }, req = null) =
   });
 };
 
+const updateVehicleAsAdmin = async (adminId, vehicleId, payload, req = null) => {
+  return db.withTransaction(async client => {
+    const { rows: found } = await client.query('SELECT * FROM vehicles WHERE vehicle_id = $1 FOR UPDATE', [Number(vehicleId)]);
+    if (!found.length) throw new AppError('المركبة غير موجودة', 404, 'VEHICLE_NOT_FOUND');
+    const old = found[0];
+    const changes = [];
+    const values = [];
+    if (payload.category_id !== undefined || payload.category_code !== undefined) {
+      const category = await resolveVehicleCategoryId(client, payload);
+      values.push(category.category_id);
+      changes.push(`category_id = $${values.length}`);
+    }
+    for (const field of ['plate_number', 'make', 'model', 'manufacture_year', 'color', 'capacity']) {
+      if (payload[field] === undefined) continue;
+      values.push(['capacity', 'manufacture_year'].includes(field) ? Number(payload[field]) : payload[field].trim());
+      changes.push(`${field} = $${values.length}`);
+    }
+    values.push(Number(vehicleId));
+    await client.query(`UPDATE vehicles SET ${changes.join(', ')}, updated_at = now() WHERE vehicle_id = $${values.length}`, values);
+    const { rows } = await client.query(`SELECT v.*, vc.category_code, vc.category_name
+      FROM vehicles v JOIN vehicle_categories vc ON vc.category_id = v.category_id WHERE v.vehicle_id = $1`, [Number(vehicleId)]);
+    const updated = formatVehicleRow(rows[0]);
+    await logAdminAction({ adminId, actionType: 'UPDATE_VEHICLE_DETAILS', targetTable: 'vehicles',
+      targetId: vehicleId, oldData: old, newData: updated, req }, client);
+    return updated;
+  });
+};
+
 module.exports = {
   getMyDriverProfile,
   updateMyDriverProfile,
@@ -1317,14 +1406,16 @@ module.exports = {
   updateMyVehicle,
   listMyDocuments,
   uploadDriverDocument,
+  getDocumentAttachment,
   updateMyAvailability,
   updateMyLocation,
+  listLiveLocations,
   listDrivers,
   getDriverById,
   updateDriverApprovalStatus,
   listDriverDocuments,
   reviewDriverDocument,
   listAllVehicles,
-  updateVehicleStatus
+  updateVehicleStatus,
+  updateVehicleAsAdmin
 };
-

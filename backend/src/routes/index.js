@@ -6,6 +6,12 @@ const authRoutes = require('./auth.routes');
 const { userRouter, adminUserRouter } = require('./user.routes');
 const { driverRouter, adminDriverRouter } = require('./driver.routes');
 const { catalogPricingRouter, adminPricingRouter } = require('./pricing.routes');
+const { rideOperationsRouter, adminRideRouter } = require('./ride.routes');
+const { safetyRouter, adminSafetyRouter } = require('./safety.routes');
+const { systemRouter, adminSystemRouter } = require('./system.routes');
+const docsRouter = require('./docs.routes');
+const reportRouter = require('./report.routes');
+const adminOperationsRouter = require('./adminOperations.routes');
 
 const router = express.Router();
 
@@ -53,13 +59,22 @@ const healthHandler = asyncHandler(async (req, res) => {
 });
 
 router.get('/health', healthHandler);
+router.use('/', docsRouter);
 router.use('/auth', authRoutes);
 router.use('/users', userRouter);
 router.use('/drivers', driverRouter);
 router.use('/', catalogPricingRouter);
+router.use('/', rideOperationsRouter);
+router.use('/', safetyRouter);
+router.use('/', systemRouter);
 router.use('/admin', adminUserRouter);
 router.use('/admin', adminDriverRouter);
 router.use('/admin', adminPricingRouter);
+router.use('/admin', adminRideRouter);
+router.use('/admin', adminSafetyRouter);
+router.use('/admin', adminSystemRouter);
+router.use('/admin/reports', reportRouter);
+router.use('/admin', adminOperationsRouter);
 
 module.exports = {
   apiV1Router: router,

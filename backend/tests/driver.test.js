@@ -52,7 +52,7 @@ describe('الدفعة الرابعة (Batch 4): إدارة السائقين و�
       `
       SELECT user_id, last_login_at
       FROM users
-      WHERE email IN ('admin@masari.ye', 'driver1@masari.ye', 'driver2@masari.ye', 'sara@example.com')
+      WHERE email IN ('admin@masari.ye', 'driver1@masari.ye', 'driver2@masari.ye', 'sara@example.com', 'reports@masari.ye')
       `
     );
     for (const row of seedRes.rows) {
@@ -173,6 +173,22 @@ describe('الدفعة الرابعة (Batch 4): إدارة السائقين و�
     assert.equal(locRes.body.data.current_latitude, 13.9805);
     assert.equal(locRes.body.data.current_longitude, 44.1812);
     assert.equal(locRes.body.data.heading, 45);
+
+    // الاسترجاع الأولي بسلطة rides.track، ومنع نقطة أقدم من إرجاع العلامة إلى الخلف.
+    const adminForMap = await loginAs('admin@masari.ye');
+    const liveMap = await requestJson('/api/v1/admin/live-locations', {
+      headers: { Authorization: `Bearer ${adminForMap.token}` }
+    });
+    assert.equal(liveMap.status, 200);
+    assert.equal(liveMap.body.data.find(d => d.driver_id === driver1.user.user_id).current_latitude, 13.9805);
+    const forbiddenMap = await requestJson('/api/v1/admin/live-locations', { headers: d1Header });
+    assert.equal(forbiddenMap.status, 403);
+    const stale = await requestJson('/api/v1/drivers/me/location', {
+      method: 'PUT', headers: d1Header,
+      body: JSON.stringify({ latitude: 13.1, longitude: 44.1, observed_at: '2026-01-01T00:00:00.000Z' })
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error.code, 'STALE_LOCATION');
 
     // رفض إحداثيات خارج النطاق الجغرافي
     const invalidLocRes = await requestJson('/api/v1/drivers/me/location', {
@@ -373,15 +389,32 @@ describe('الدفعة الرابعة (Batch 4): إدارة السائقين و�
       uploadLicDocRes.body.data.document_id,
       uploadCarDocRes.body.data.document_id
     ]) {
-      const approveDocRes = await requestJson(`/api/v1/admin/documents/${docId}/review`, {
+      const approve = () => requestJson(`/api/v1/admin/documents/${docId}/review`, {
         method: 'PATCH',
         headers: adminHeader,
         body: JSON.stringify({ verification_status: DOCUMENT_STATUS.APPROVED })
       });
+      const [approveDocRes, repeated] = await Promise.all([approve(), approve()]);
       assert.equal(approveDocRes.status, 200);
       assert.equal(approveDocRes.body.data.verification_status, DOCUMENT_STATUS.APPROVED);
       assert.equal(approveDocRes.body.data.rejection_reason, null);
+      assert.equal(repeated.status, 200);
+      assert.equal(repeated.body.data.verified_at, approveDocRes.body.data.verified_at);
+      assert.equal(repeated.body.data.verified_by, approveDocRes.body.data.verified_by);
+
+      const { rows } = await db.query(
+        `SELECT COUNT(*)::int AS total
+         FROM admin_audit_logs
+         WHERE action_type = 'REVIEW_DRIVER_DOCUMENT' AND target_table = 'driver_documents'
+           AND target_id = $1 AND new_data->>'verification_status' = 'approved'`,
+        [docId]
+      );
+      assert.equal(rows[0].total, 1);
     }
+
+    const afterDocumentReview = await requestJson(`/api/v1/admin/drivers/${newDriverId}`, { headers: adminHeader });
+    assert.equal(afterDocumentReview.status, 200);
+    assert.equal(afterDocumentReview.body.data.approval_status, DRIVER_APPROVAL.PENDING);
 
     // اعتماد السائق من الإدارة
     const approveDriverRes = await requestJson(`/api/v1/admin/drivers/${newDriverId}/approval`, {
@@ -510,5 +543,45 @@ describe('الدفعة الرابعة (Batch 4): إدارة السائقين و�
     });
     assert.equal(adminDocsRes.status, 200);
     assert.ok(adminDocsRes.body.data.length >= 4);
+  });
+
+  it('يحفظ بايتات مرفق الوثيقة ويرفض قراءتها بلا صلاحية مراجعة الوثائق', async () => {
+    const [admin, driver, viewer] = await Promise.all([
+      loginAs('admin@masari.ye'), loginAs('driver1@masari.ye'), loginAs('reports@masari.ye')
+    ]);
+    const headers = account => ({ Authorization: `Bearer ${account.token}` });
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64');
+    const payload = { document_type: DOCUMENT_TYPE.IDENTITY_CARD, content_type: 'image/png', file_base64: image.toString('base64') };
+    const upload = body => requestJson('/api/v1/drivers/me/documents', {
+      method: 'POST', headers: headers(driver), body: JSON.stringify(body)
+    });
+    const mismatch = await upload({ ...payload, content_type: 'application/pdf' });
+    assert.equal(mismatch.status, 400);
+    const result = await upload(payload);
+    assert.equal(result.status, 201);
+    const doc = result.body.data;
+    assert.equal(doc.verification_status, DOCUMENT_STATUS.PENDING);
+
+    const file = await fetch(baseUrl + doc.file_url, { headers: headers(admin) });
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('content-type'), 'image/png');
+    assert.equal(file.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), image);
+    const binary = await fetch(baseUrl + doc.file_url, {
+      headers: { ...headers(admin), Accept: 'application/octet-stream' }
+    });
+    assert.equal(binary.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(binary.headers.get('x-document-content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await binary.arrayBuffer()), image);
+    for (const [deniedHeaders, status] of [[headers(viewer), 403], [{}, 401]]) {
+      const denied = await fetch(baseUrl + doc.file_url, { headers: deniedHeaders });
+      assert.equal(denied.status, status);
+      assert.match(denied.headers.get('content-type'), /^application\/json/);
+      assert.equal((await denied.json()).success, false);
+    }
+    const profile = await requestJson(`/api/v1/admin/drivers/${doc.driver_id}`, { headers: headers(admin) });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.body.data.approval_status, DRIVER_APPROVAL.APPROVED);
+    assert.equal(profile.body.data.documents.find(item => item.document_id === doc.document_id).file_url, doc.file_url);
   });
 });

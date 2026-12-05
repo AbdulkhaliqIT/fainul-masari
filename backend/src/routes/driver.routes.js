@@ -86,12 +86,18 @@ driverRouter.post(
   '/me/documents',
   authenticate,
   requirePermission(PERMISSIONS.DRIVER_DOCUMENTS_UPLOAD),
+  express.json({ limit: '6mb' }),
   validate(validateUploadDocument),
   driverController.uploadMyDocument
 );
 
 // مسارات إدارة السائقين والمركبات والوثائق (/api/v1/admin/*)
 const adminDriverRouter = express.Router();
+
+adminDriverRouter.get(
+  '/live-locations', authenticate, requirePermission(PERMISSIONS.RIDES_TRACK),
+  driverController.listLiveLocations
+);
 
 adminDriverRouter.get(
   '/drivers',
@@ -139,6 +145,14 @@ adminDriverRouter.patch(
 );
 
 adminDriverRouter.get(
+  '/documents/:id/attachment',
+  authenticate,
+  requirePermission(PERMISSIONS.DOCUMENTS_REVIEW),
+  validate(validateIdParam),
+  driverController.getDocumentAttachment
+);
+
+adminDriverRouter.get(
   '/vehicles',
   authenticate,
   requirePermission(PERMISSIONS.VEHICLES_MANAGE),
@@ -153,8 +167,11 @@ adminDriverRouter.patch(
   driverController.updateVehicleStatus
 );
 
+adminDriverRouter.patch('/vehicles/:id', authenticate,
+  requirePermission(PERMISSIONS.VEHICLES_MANAGE), validate(validateUpdateVehicle),
+  driverController.updateVehicleAsAdmin);
+
 module.exports = {
   driverRouter,
   adminDriverRouter
 };
-

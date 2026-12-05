@@ -12,8 +12,24 @@ const startServer = async () => {
     const server = http.createServer(app);
     initSocketServer(server);
 
+    server.on('error', (err) => {
+      if (err.code === 'EACCES' || err.code === 'EADDRINUSE') {
+        const fallbackPort = env.port === 5000 ? 3000 : env.port + 1;
+        console.warn(`⚠️ تعذر استخدام المنفذ ${env.port} (${err.code}). يجري التبديل التلقائي إلى المنفذ البديل: ${fallbackPort}`);
+        server.listen(fallbackPort, () => {
+          console.log(`🚀 خادم مساري (HTTP + Socket.IO) يعمل بنجاح على المنفذ البديل: ${fallbackPort}`);
+          console.log(`🔗 لوحة تحكم مساري متاحة عبر: http://localhost:${fallbackPort}/admin/`);
+          console.log(`📖 توثيق Swagger التفاعلي متاح عبر: http://localhost:${fallbackPort}/api/v1/docs`);
+        });
+      } else {
+        throw err;
+      }
+    });
+
     server.listen(env.port, () => {
       console.log(`🚀 خادم مساري (HTTP + Socket.IO) يعمل بنجاح على المنفذ: ${env.port}`);
+      console.log(`🔗 لوحة تحكم مساري متاحة عبر: http://localhost:${env.port}/admin/`);
+      console.log(`📖 توثيق Swagger التفاعلي متاح عبر: http://localhost:${env.port}/api/v1/docs`);
     });
 
     // آلية الإغلاق الآمن للخادم واتصالات WebSocket وتفريغ تجمع قاعدة البيانات

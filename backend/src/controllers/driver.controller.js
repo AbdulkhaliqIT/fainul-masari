@@ -1,6 +1,8 @@
 const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess, sendPaginated } = require('../utils/apiResponse');
 const driverService = require('../services/driver.service');
+const { getIo } = require('../sockets');
+const { PERMISSIONS } = require('../constants/permissions');
 
 // ==================== عمليات السائق الذاتية (Driver Self-Service) ====================
 
@@ -69,6 +71,7 @@ const uploadMyDocument = asyncHandler(async (req, res) => {
 
 const updateMyAvailability = asyncHandler(async (req, res) => {
   const result = await driverService.updateMyAvailability(req.user.userId, req.body);
+  getIo()?.to('admin:live-map').emit('driver:availability:update', result);
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم تحديث حالة توفر السائق بنجاح',
@@ -78,6 +81,10 @@ const updateMyAvailability = asyncHandler(async (req, res) => {
 
 const updateMyLocation = asyncHandler(async (req, res) => {
   const location = await driverService.updateMyLocation(req.user.userId, req.body);
+  getIo()?.to('admin:live-map').emit('driver:location:update', {
+    driver_id: location.driver_id, lat: location.current_latitude,
+    lng: location.current_longitude, timestamp: location.updated_at
+  });
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم تحديث موقع السائق اللحظي بنجاح',
@@ -85,7 +92,18 @@ const updateMyLocation = asyncHandler(async (req, res) => {
   });
 });
 
+const listLiveLocations = asyncHandler(async (req, res) => sendSuccess(res, {
+  statusCode: 200,
+  message: 'آخر المواقع المعروفة للسائقين (لا تعني أن السائق متصل أو أن GPS حديث)',
+  data: await driverService.listLiveLocations()
+}));
+
 // ==================== عمليات الإدارة (Admin Operations) ====================
+
+const visibleDriverProfile = (driver, user) => {
+  if (user.permissions.includes(PERMISSIONS.DOCUMENTS_REVIEW)) return driver;
+  return { ...driver, documents: driver.documents.map(doc => ({ ...doc, file_url: null })) };
+};
 
 const listDrivers = asyncHandler(async (req, res) => {
   const { page, limit, approval_status, availability_status, search } = req.query;
@@ -110,7 +128,7 @@ const getDriverById = asyncHandler(async (req, res) => {
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم جلب ملف السائق بنجاح',
-    data: driver
+    data: visibleDriverProfile(driver, req.user)
   });
 });
 
@@ -125,7 +143,7 @@ const updateDriverApprovalStatus = asyncHandler(async (req, res) => {
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم تحديث حالة اعتماد السائق بنجاح',
-    data: updated
+    data: visibleDriverProfile(updated, req.user)
   });
 });
 
@@ -164,6 +182,19 @@ const reviewDriverDocument = asyncHandler(async (req, res) => {
   });
 });
 
+const getDocumentAttachment = asyncHandler(async (req, res) => {
+  const { content_type: contentType, content } = await driverService.getDocumentAttachment(req.params.id);
+  const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'application/pdf': 'pdf' }[contentType];
+  const binary = req.get('Accept') === 'application/octet-stream';
+  if (!binary) res.attachment(`driver-document-${req.params.id}.${extension}`);
+  return res
+    .vary('Accept')
+    .set('Content-Type', binary ? 'application/octet-stream' : contentType)
+    .set('X-Document-Content-Type', contentType)
+    .set('Cache-Control', 'private, no-store')
+    .send(content);
+});
+
 const listAllVehicles = asyncHandler(async (req, res) => {
   const { page, limit, status, category_code, driver_id, search } = req.query;
   const result = await driverService.listAllVehicles({
@@ -197,6 +228,11 @@ const updateVehicleStatus = asyncHandler(async (req, res) => {
   });
 });
 
+const updateVehicleAsAdmin = asyncHandler(async (req, res) => sendSuccess(res, {
+  statusCode: 200, message: 'تم تعديل بيانات المركبة وتوثيق الإجراء',
+  data: await driverService.updateVehicleAsAdmin(req.user.userId, req.params.id, req.body, req)
+}));
+
 module.exports = {
   getMyProfile,
   updateMyProfile,
@@ -207,12 +243,14 @@ module.exports = {
   uploadMyDocument,
   updateMyAvailability,
   updateMyLocation,
+  listLiveLocations,
   listDrivers,
   getDriverById,
   updateDriverApprovalStatus,
   listDriverDocuments,
   reviewDriverDocument,
+  getDocumentAttachment,
   listAllVehicles,
-  updateVehicleStatus
+  updateVehicleStatus,
+  updateVehicleAsAdmin
 };
-

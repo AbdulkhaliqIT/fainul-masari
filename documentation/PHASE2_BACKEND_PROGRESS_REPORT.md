@@ -1,22 +1,28 @@
+
 # وثيقة التقرير الهندسي والتنفيذي الشامل — ما تم إنجازه في مشروع «مساري — Masari»
 
 > **اسم المشروع:** مساري — نظام النقل التشاركي الذكي (Masari Smart Ride-Sharing System)  
 > **النطاق الجغرافي:** محافظة إب — الجمهورية اليمنية  
-> **تاريخ التحديث:** 15 نوفمبر 2026  
-> **الحالة الحالية:** المرحلة الأولى (قاعدة البيانات PostgreSQL 18.3) مكتملة ومحققة 100% ｜ المرحلة الثانية (الخادم الخلفي Backend): أُنجزت **الخطوة الأولى + الدفعات من الأولى إلى الرابعة (Batches 1–4) + طبقة البث والتتبع اللحظي عبر Socket.IO** واختُبرت جميعها بنجاح (`19/19 pass`).
+> **تاريخ التحديث:** 17 نوفمبر 2026  
+> **الحالة الحالية:** المرحلة الأولى (قاعدة البيانات PostgreSQL 18.3) مكتملة ومحققة 100% ✅ ｜ المرحلة الثانية (الخادم الخلفي Backend): **مكتملة بنسبة 100% (الخطوة الأولى + الدفعات من الأولى إلى العاشرة Batches 1–10)** واختُبرت جميعها بنجاح (**`33/33 pass`** عبر 10 ملفات اختبار تكاملية).
 
 ---
 
 ## ملخص تنفيذي شامل
 
-تم حتى الآن إنجاز ست ركائز أساسية في المشروع:
+تم إنجاز جميع الركائز الإحدى عشرة للمرحلتين الأولى والثانية في المشروع بالكامل:
 
 1. **التحقق الكامل من قاعدة البيانات المركزية (`masari_db` على PostgreSQL 18.3):** فُحصت كافة الكائنات والجداول والقيود والدوال والمشغلات في جلسة قراءة فقط (`default_transaction_read_only = on`) دون أي تعديل على البنية أو البيانات التأسيسية، ورُصدت الفروقات بين الوثائق القديمة والمخطط المعتمد (`database/schema.sql`).
 2. **تأسيس وتشغيل واختبار نواة الخادم الخلفي (`backend/` — الخطوة الأولى + الدفعة الأولى Batch 1):** تم بناء الهيكل المعماري الطبقي داخل `backend/src/`، وتثبيت حزم التشغيل الأساسية، وربط الخادم بقاعدة البيانات عبر تجمع اتصالات مُحصّن (`pg.Pool`)، وبناء الثوابت المطابقة للقاعدة، وأدوات الاستجابة الموحدة، ومعالج الأخطاء المركزي المترجم لأخطاء PostgreSQL، ووسائط التحقق وتحديد معدل الطلبات.
 3. **نظام المصادقة والتسجيل وإدارة الجلسات والصلاحيات (`backend/` — الدفعة الثانية Batch 2):** تم تثبيت `jsonwebtoken` و `bcryptjs`، وبناء نظام تشفير كلمات المرور المتوافق مع `$2a$10$` (`pgcrypto`)، وتوليد وتدوير التوكنات مع تخزين بصمة `SHA-256` فقط لرمز التحديث، وبناء وسائط المصادقة وحراس الأدوار والصلاحيات (`authenticate`, `authorizeRoles`, `requirePermission`) المرتبطة بـ `vw_user_permissions` و `fn_user_has_role` و `fn_user_has_permission`، وبناء 7 مسارات `/api/v1/auth/*`.
 4. **إدارة المستخدمين والأدوار وسجل التدقيق الإداري (`backend/` — الدفعة الثالثة Batch 3):** تم بناء خدمة التدقيق غير القابل للتعديل (`admin_audit_logs`) مع استخراج آمن لعناوين `INET`، وبناء 9 مسارات للملف الشخصي وإدارة المستخدمين والأدوار والصلاحيات وسجل التدقيق (`/api/v1/users/*` و `/api/v1/admin/*`) مع احترام مشغلي `trg_fn_check_user_profile` و `trg_audit_block_update`.
 5. **إدارة السائقين والمركبات والوثائق والموقع اللحظي (`backend/` — الدفعة الرابعة Batch 4):** تم بناء 15 مساراً جديداً (8 مسارات خدمة ذاتية للسائق تحت `/api/v1/drivers/*` و7 مسارات إدارة تحت `/api/v1/admin/*`) تشمل إدارة ملف السائق، حالة التوفر (`online` / `offline`)، بث الإحداثيات اللحظية (`driver_realtime_locations`)، تسجيل المركبات وربطها بفئات الخدمة (`vehicle_categories`)، رفع ومراجعة الوثائق (`driver_documents`)، واعتماد/تعليق السائقين مع التوثيق الذري في `admin_audit_logs`.
-6. **طبقة البث والتتبع اللحظي عبر Socket.IO (`backend/src/sockets/`):** تم ربط `Socket.IO` مع `http.Server` في `server.js` مع دعم الإغلاق الآمن (`Graceful Shutdown`)، وبناء وسيط مصادقة JWT للاتصالات اللحظية (`io.use(...)`)، وتنفيذ أحداث الغرف اللحظية (`ride:join`, `driver:location:send`, `ride:location:update`, `passenger:location:send`, وغرفة المراقبة الإدارية `admin:live-map`) مع حساب المسافة المتبقية وأقصر خط (`short_line`) والزمن المتوقع (`ETA`) عبر `geo.js` والحفظ الذكي المجدول (`Throttled DB Sync` كل 5 ثوانٍ) في `driver_realtime_locations` و `ride_tracking`، واجتياز جميع الاختبارات الآلية (`19/19 pass`: 5 للنواة + 6 للمصادقة + 3 للـ RBAC + 3 للسائقين والمركبات والوثائق + 2 لطبقة التتبع اللحظي عبر Socket.IO).
+6. **نظام التسعير المسبق (`fn_calculate_fare` و `pricing_rules`)، فئات المركبات (`vehicle_categories`)، والمعالم المرجعية (`locations`) (`backend/` — الدفعة الخامسة Batch 5):** تم بناء 12 مساراً جديداً (4 مسارات كتالوج وتسعير للمستخدمين تحت `/api/v1/*` و8 مسارات إدارة تحت `/api/v1/admin/*`) تشمل استعراض وإنشاء وتحديث فئات المركبات، وإدارة قواعد التسعير المؤرخة مع احترام الفهرس الجزئي `ux_pricing_one_active_per_category` وقيد `chk_pricing_minimum`، وحاسبة الأجرة المسبقة الحتمية (`POST /api/v1/pricing/estimate`) عبر دالة PostgreSQL **`fn_calculate_fare`** مع حساب المسافة والزمن وأقصر خط (`short_line`)، وإدارة المعالم المرجعية في مدينة إب مع البحث والترتيب حسب القرب الجغرافي.
+7. **دورة حياة طلبات الرحلات (`ride_requests`) والرحلات الفعلية (`rides`) ومشغلات آلة الحالة (`State Machine`) (`backend/` — الدفعة السادسة Batch 6):** تم بناء 10 مسارات جديدة (8 مسارات للركاب والسائقين تحت `/api/v1/*` ومساران للإدارة تحت `/api/v1/admin/*`) تتكامل مباشرةً مع مشغلات PostgreSQL الأربعة (`trg_fn_rides_before_insert`, `trg_fn_rides_after_insert`, `trg_fn_rides_before_update`, `trg_fn_rides_after_status_change`)، وتشمل الإنهاء التلقائي للطلبات المنتهية زمنياً (`expires_at < now()`)، البحث عن أقرب السائقين المتاحين، القفل الذري للطلب والسائق عند القبول، التدرج المحكوم في آلة الحالة (`accepted -> arriving -> in_progress -> completed / cancelled`)، الحساب التلقائي للأجرة النهائية ومنح نقاط الولاء، والإلغاء الإداري الموثق في `admin_audit_logs`.
+8. **نظام الجودة والسلامة والطوارئ (`ratings`, `complaints`, `lost_items`, `sos_alerts`, `emergency_contacts`) (`backend/` — الدفعة السابعة Batch 7):** تم بناء 19 مساراً جديداً (13 مساراً للمستخدمين تحت `/api/v1/*` و6 مسارات للإدارة تحت `/api/v1/admin/*`) تتكامل مع مشغلات PostgreSQL الأربعة (`trg_fn_ratings_before_insert`, `trg_fn_refresh_driver_rating`, `trg_fn_block_update`, `trg_fn_require_ride_party`)، وتشمل تقييم الرحلات المكتملة وتحديث معدل السائق تلقائياً، تقديم ومعالجة الشكاوى والمفقودات، إطلاق نداءات الاستغاثة `SOS` مع البث اللحظي عبر `Socket.IO` لغرفة العمليات `admin:live-map`، وإدارة جهات وأرقام الطوارئ.
+9. **برنامج الولاء والمكافآت (`loyalty_rewards`, `loyalty_transactions`, و `fn_redeem_reward`)، الإشعارات (`notifications`)، مؤشرات الإدارة (`vw_admin_dashboard_kpis`)، وإعدادات النظام (`system_settings`) (`backend/` — الدفعة الثامنة Batch 8):** تم بناء 15 مساراً جديداً (7 مسارات للمستخدمين تحت `/api/v1/*` و8 مسارات للإدارة تحت `/api/v1/admin/*`) تشمل الاستبدال الذري للنقاط عبر دالة PostgreSQL **`fn_redeem_reward`**، وإدارة الإشعارات والبث الفوري عبر `Socket.IO`، وعرض مؤشرات الأداء والتحليلات، وتحديث إعدادات النظام مع ضبط `updated_at = now()` صراحةً وتوثيق التغييرات في `admin_audit_logs`.
+10. **طبقة البث والتتبع اللحظي عبر Socket.IO (`backend/src/sockets/` — الدفعة التاسعة Batch 9):** تم ربط `Socket.IO` مع `http.Server` في `server.js` مع دعم الإغلاق الآمن (`Graceful Shutdown`)، وبناء وسيط مصادقة JWT للاتصالات اللحظية (`io.use(...)`)، وتنفيذ أحداث الغرف اللحظية (`ride:join`, `driver:location:send`, `ride:location:update`, `passenger:location:send`, وغرفة المراقبة الإدارية `admin:live-map`) مع حساب المسافة المتبقية وأقصر خط (`short_line`) والزمن المتوقع (`ETA`) عبر `geo.js` والحفظ الذكي المجدول (`Throttled DB Sync` كل 5 ثوانٍ) في `driver_realtime_locations` و `ride_tracking`.
+11. **توثيق `OpenAPI 3.0.3 / Swagger UI` والاختبار التكاملي الشامل النهائي (`End-to-End Verification` — الدفعة العاشرة Batch 10):** تم بناء مواصفة `OpenAPI 3.0.3` الشاملة في `src/docs/openapi.spec.js`، وتقديمها عبر `GET /api/v1/openapi.json` وواجهة `Swagger UI` التفاعلية في `GET /api/v1/docs`، وتنفيذ اختبار الرحلة الذهبية الكاملة (`tests/e2e.openapi.test.js`) واجتياز جميع الاختبارات الآلية بنسبة 100% (**`33/33 pass`** عبر 10 ملفات اختبار).
 
 ---
 
@@ -81,7 +87,7 @@
 
 ## ثانياً: ما تم بناؤه وتنفيذه برمجياً في الخادم الخلفي (`backend/`)
 
-تم إنجاز **الخطوة الأولى (الأساس التشغيلي)** ثم **الدفعات من الأولى إلى الرابعة (Batches 1–4)** بالإضافة إلى **طبقة البث والتتبع اللحظي عبر Socket.IO** وفق معمارية الطبقات النظيفة.
+تم إنجاز **الخطوة الأولى (الأساس التشغيلي)** ثم **جميع الدفعات من الأولى إلى العاشرة (Batches 1–10)** وفق معمارية الطبقات النظيفة.
 
 ### 1. شجرة الملفات المنفذة حالياً داخل `backend/`
 
@@ -99,7 +105,13 @@ backend/
 │   ├── controllers/
 │   │   ├── auth.controller.js                # متحكم مسارات المصادقة السبعة (/api/v1/auth/*)
 │   │   ├── driver.controller.js              # متحكم مسارات السائقين والمركبات والوثائق والموقع اللحظي
+│   │   ├── pricing.controller.js             # متحكم التسعير المسبق وفئات المركبات والمعالم المرجعية
+│   │   ├── ride.controller.js                # متحكم دورة حياة طلبات الرحلات والرحلات الفعلية
+│   │   ├── safety.controller.js              # متحكم الجودة والسلامة والطوارئ (تقييمات، شكاوى، مفقودات، SOS، جهات طوارئ)
+│   │   ├── system.controller.js              # متحكم الولاء والمكافآت والإشعارات ومؤشرات KPIs وإعدادات النظام
 │   │   └── user.controller.js                # متحكم الملف الشخصي وإدارة المستخدمين والأدوار وسجل التدقيق
+│   ├── docs/
+│   │   └── openapi.spec.js                   # مواصفة OpenAPI 3.0.3 الشاملة لجميع مسارات الـ API وأحداث Socket.IO
 │   ├── middlewares/
 │   │   ├── auth.middleware.js                # authenticate + authorizeRoles + requirePermission
 │   │   ├── error.middleware.js               # معالج 404 + المعالج المركزي ومترجم أخطاء PostgreSQL
@@ -107,14 +119,23 @@ backend/
 │   │   ├── rbac.middleware.js                # إعادة تصدير وسطاء التحقق من الأدوار والصلاحيات
 │   │   └── validate.middleware.js            # وسيط التحقق من صحة المدخلات
 │   ├── routes/
-│   │   ├── index.js                          # راوتر /api/v1 ومعالج فحص الصحة وربط /auth و /users و /drivers و /admin
+│   │   ├── index.js                          # راوتر /api/v1 ومعالج فحص الصحة وربط المسارات العامة والإدارية والتوثيق
 │   │   ├── auth.routes.js                    # تعريف مسارات المصادقة السبعة وربطها بالوسائط
+│   │   ├── docs.routes.js                    # مسارات التوثيق التفاعلي (/api/v1/openapi.json و /api/v1/docs)
 │   │   ├── driver.routes.js                  # تعريف مسارات /drivers/* و /admin/* الخاصة بالسائقين والمركبات والوثائق
+│   │   ├── pricing.routes.js                 # تعريف مسارات الفئات والمعالم وحاسبة الأجرة المسبقة ومسارات إدارتها (12 مساراً)
+│   │   ├── ride.routes.js                    # تعريف مسارات طلبات الرحلات والرحلات الفعلية وإدارتها (10 مسارات)
+│   │   ├── safety.routes.js                  # تعريف مسارات التقييمات والشكاوى والمفقودات والاستغاثات وجهات الطوارئ (19 مساراً)
+│   │   ├── system.routes.js                  # تعريف مسارات الولاء والإشعارات ومؤشرات KPIs وإعدادات النظام (15 مساراً)
 │   │   └── user.routes.js                    # تعريف مسارات /users/* و /admin/* التسعة وربطها بالصلاحيات
 │   ├── services/
 │   │   ├── audit.service.js                  # التوثيق في admin_audit_logs واستعراض سجل التدقيق
 │   │   ├── auth.service.js                   # منطق التسجيل الذري، الدخول، التدوير، الخروج، وتغيير كلمة المرور
 │   │   ├── driver.service.js                 # منطق إدارة السائقين والمركبات والوثائق والتوفر والموقع اللحظي
+│   │   ├── pricing.service.js                # منطق التسعير المسبق (fn_calculate_fare) وفئات المركبات والمعالم المرجعية
+│   │   ├── ride.service.js                   # منطق طلبات الرحلات والرحلات الفعلية والتكامل مع مشغلات State Machine
+│   │   ├── safety.service.js                 # منطق التقييمات والشكاوى والمفقودات ونداءات الاستغاثة وجهات الطوارئ
+│   │   ├── system.service.js                 # منطق برنامج الولاء (fn_redeem_reward) والإشعارات والـ KPIs وإعدادات النظام
 │   │   └── user.service.js                   # منطق تحديث الملف الشخصي وإدارة المستخدمين والأدوار والحالة
 │   ├── sockets/
 │   │   ├── index.js                          # تهيئة خادم Socket.IO ووسيط مصادقة JWT والإغلاق الآمن
@@ -129,6 +150,10 @@ backend/
 │   ├── validators/
 │   │   ├── auth.validator.js                 # مخططات التحقق من مدخلات التسجيل والدخول وكلمة المرور
 │   │   ├── driver.validator.js               # مخططات التحقق لملف السائق والمركبات والوثائق والتوفر والموقع
+│   │   ├── pricing.validator.js              # مخططات التحقق لحاسبة الأجرة وفئات المركبات وقواعد التسعير والمعالم
+│   │   ├── ride.validator.js                 # مخططات التحقق لطلبات الرحلات وقبولها وتحديث حالة الرحلة وإلغائها
+│   │   ├── safety.validator.js               # مخططات التحقق للتقييمات والشكاوى والمفقودات والاستغاثات وجهات الطوارئ
+│   │   ├── system.validator.js               # مخططات التحقق للولاء والمكافآت والإشعارات وإعدادات النظام
 │   │   └── user.validator.js                 # مخططات التحقق لملف المستخدم وإدارة الحسابات والأدوار وسجل التدقيق
 │   └── app.js                                # تعريف تطبيق Express (Helmet, CORS, JSON, Routes, Errors)
 ├── tests/
@@ -136,7 +161,12 @@ backend/
 │   ├── auth.test.js                          # اختبارات الدفعة الثانية (6 مجموعات اختبارات تكاملية)
 │   ├── rbac.test.js                          # اختبارات الدفعة الثالثة (3 مجموعات اختبارات تكاملية)
 │   ├── driver.test.js                        # اختبارات الدفعة الرابعة (3 مجموعات اختبارات تكاملية)
-│   └── socket.tracking.test.js               # اختبارات البث والتتبع اللحظي عبر Socket.IO (مجموعتا اختبار)
+│   ├── pricing.test.js                       # اختبارات الدفعة الخامسة (3 مجموعات اختبارات تكاملية)
+│   ├── ride.test.js                          # اختبارات الدفعة السادسة (3 مجموعات اختبارات تكاملية)
+│   ├── safety.test.js                        # اختبارات الدفعة السابعة (3 مجموعات اختبارات تكاملية)
+│   ├── system.test.js                        # اختبارات الدفعة الثامنة (3 مجموعات اختبارات تكاملية)
+│   ├── socket.tracking.test.js               # اختبارات الدفعة التاسعة — البث اللحظي عبر Socket.IO (مجموعتا اختبار)
+│   └── e2e.openapi.test.js                   # اختبارات الدفعة العاشرة — OpenAPI 3.0.3 ورحلة النظام الشاملة E2E (مجموعتا اختبار)
 ├── .env                                      # متغيرات البيئة المحلية (مستبعد من Git)
 ├── .env.example                              # قالب متغيرات البيئة الموثق
 ├── .gitignore                                # استبعاد node_modules/ و .env
@@ -343,7 +373,179 @@ backend/
 
 ---
 
-### 6. تفاصيل طبقة البث والتتبع اللحظي عبر Socket.IO (`Real-Time WebSocket Tracking`)
+### 6. تفاصيل ما أُنجز في الدفعة الخامسة (Batch 5): نظام التسعير المسبق (`fn_calculate_fare` و `pricing_rules`)، فئات المركبات (`vehicle_categories`)، والمعالم المرجعية (`locations`)
+
+#### أ) المدققات والخدمات (`validators`, `services`)
+* **[`backend/src/validators/pricing.validator.js`](../../backend/src/validators/pricing.validator.js):**
+  * مدققات: `validateIdParam`, `validateFareEstimate` (يدعم تحديد نقطتي الانطلاق والوصول إما بإحداثيات مباشرة `pickup_lat/lng` و `dropoff_lat/lng` أو عبر معرفات معالم مرجعية `pickup_location_id` و `dropoff_location_id` أو الدمج بينهما، مع فلترة اختيارية بـ `category_id` أو `category_code`), `validateCreateVehicleCategory`, `validateUpdateVehicleCategory` (التحقق من السعة بين `1` و`20`), `validateCreatePricingRule`, `validateUpdatePricingRule` (التحقق من عدم سالبية الأسعار وفرض قيد `chk_pricing_minimum: minimum_fare >= base_fare` و `surge_multiplier >= 1.00`), `validateListLocationsQuery`, `validateCreateLocation`, `validateUpdateLocation`.
+* **[`backend/src/services/pricing.service.js`](../../backend/src/services/pricing.service.js):**
+  * **خدمات فئات المركبات (`vehicle_categories`):**
+    * `listVehicleCategories({ includeInactive })` و `getVehicleCategoryById(categoryId)`: جلب الفئات مقترنة بقاعدة التسعير النشطة وعدد المركبات النشطة في كل فئة.
+    * `createVehicleCategory` و `updateVehicleCategory`: إنشاء وتحديث الفئات داخل `withTransaction` مع ترجمة تكرار `category_code` (`23505`) إلى `409 DUPLICATE_ENTRY` وتوثيق `'CREATE_VEHICLE_CATEGORY'` و `'UPDATE_VEHICLE_CATEGORY'` في `admin_audit_logs`.
+  * **خدمات التسعير وحاسبة الأجرة المسبقة (`pricing_rules` + `fn_calculate_fare`):**
+    * `estimateRideFare(payload)`: استخراج إحداثيات المعالم المرجعية إن وُجدت، وحساب المسافة (`calculateHaversineDistanceKm`) والزمن (`estimateDurationMinutes`) ومصفوفة أقصر خط (`short_line`)، واستدعاء دالة PostgreSQL **`fn_calculate_fare(pr.pricing_id, $distanceKm, $durationMin)`** مباشرةً لإرجاع الأجرة الحتمية المسبقة لكل فئة مركبة نشطة.
+    * `listPricingRules`, `createPricingRule`, `updatePricingRule`: إدارة قواعد التسعير المؤرخة داخل `withTransaction` مع تعطيل القاعدة النشطة السابقة لنفس الفئة تلقائياً (`is_active = FALSE, effective_to = now()`) قبل تفعيل القاعدة الجديدة احتراماً للفهرس الفريد الجزئي **`ux_pricing_one_active_per_category`**، وتوثيق `'CREATE_PRICING_RULE'` و `'UPDATE_PRICING_RULE'` في `admin_audit_logs`.
+  * **خدمات المعالم المرجعية في محافظة إب (`locations`):**
+    * `listLocations`, `getLocationById`, `createLocation`, `updateLocation`: استعراض المعالم المرجعية مع البحث النصي وترتيب المعالم تصاعدياً حسب المسافة (`distance_km`) عند تمرير إحداثيات المستخدم (`lat`, `lng`)، وإضافة وتحديث المعالم مع التوثيق الذري `'CREATE_LOCATION'` و `'UPDATE_LOCATION'` في `admin_audit_logs`.
+
+#### ب) المتحكم والمسارات (`backend/src/controllers/pricing.controller.js`, `backend/src/routes/pricing.routes.js`)
+
+| الوظيفة | Method | Endpoint | الحماية والصلاحية | الجداول / الدوال / القيود المستخدمة |
+| :--- | :--- | :--- | :--- | :--- |
+| عرض فئات المركبات النشطة وأسعارها | `GET` | `/api/v1/vehicle-categories` | عام | `vehicle_categories`, `pricing_rules`, `vehicles` |
+| عرض المعالم المرجعية في إب والبحث والقرب | `GET` | `/api/v1/locations` | عام + `validateListLocationsQuery` | `locations` + `calculateHaversineDistanceKm` |
+| تفاصيل معلم مرجعي محدد | `GET` | `/api/v1/locations/:id` | عام + `validateIdParam` | `locations` |
+| حساب الأجرة التقديرية المسبقة ومسار الرحلة | `POST` | `/api/v1/pricing/estimate` | `authenticate` + `validateFareEstimate` | `vehicle_categories`, `pricing_rules`, `locations`, **`fn_calculate_fare`** |
+| عرض جميع فئات المركبات للإدارة | `GET` | `/api/v1/admin/vehicle-categories` | `authenticate` + `pricing.manage` | `vehicle_categories`, `pricing_rules`, `vehicles` |
+| إنشاء فئة مركبة جديدة | `POST` | `/api/v1/admin/vehicle-categories` | `authenticate` + `pricing.manage` | `vehicle_categories`, `admin_audit_logs` |
+| تحديث فئة مركبة | `PATCH` | `/api/v1/admin/vehicle-categories/:id` | `authenticate` + `pricing.manage` | `vehicle_categories`, `admin_audit_logs` |
+| عرض جميع قواعد التسعير للإدارة | `GET` | `/api/v1/admin/pricing-rules` | `authenticate` + `pricing.manage` | `pricing_rules`, `vehicle_categories` |
+| إنشاء قاعدة تسعير جديدة وتفعيلها | `POST` | `/api/v1/admin/pricing-rules` | `authenticate` + `pricing.manage` | `pricing_rules`, `admin_audit_logs` (`ux_pricing_one_active_per_category`, `chk_pricing_minimum`) |
+| تحديث قاعدة تسعير أو معامل الذروة | `PATCH` | `/api/v1/admin/pricing-rules/:id` | `authenticate` + `pricing.manage` | `pricing_rules`, `admin_audit_logs` |
+| إضافة معلم مرجعي جديد في إب | `POST` | `/api/v1/admin/locations` | `authenticate` + `pricing.manage` | `locations`, `admin_audit_logs` |
+| تحديث معلم مرجعي | `PATCH` | `/api/v1/admin/locations/:id` | `authenticate` + `pricing.manage` | `locations`, `admin_audit_logs` |
+
+#### ج) الاختبارات التكاملية المنفذة للدفعة الخامسة (`backend/tests/pricing.test.js`)
+تم تنفيذ **3 مجموعات اختبار تكاملية شاملة** (ليصبح الإجمالي الكلي **`22/22 pass` بنسبة نجاح 100%**)، مع تنظيف كامل للبيانات المؤقتة وسجلات التدقيق الاختبارية وإعادة ضبط المتسلسلات في `after()`:
+1. التحقق من إرجاع فئات المركبات الـ `3` التأسيسية (`economy`, `comfort`, `family`) مع قواعد تسعيرها النشطة، واستعراض معالم محافظة إب الـ `4`، والبحث النصي (`جامعة إب`)، والترتيب التلقائي حسب القرب الجغرافي (`distance_km`).
+2. اختبار حاسبة الأجرة المسبقة (`POST /api/v1/pricing/estimate`) والتحقق من تطابق الناتج مع معادلة `fn_calculate_fare` في PostgreSQL لكل فئة، واختبار التقدير بمعرفات المعالم (`pickup_location_id` و `dropoff_location_id`)، والتحقق من فرض الحد الأدنى للأجرة (`minimum_fare`: `700` للاقتصادي، `1000` للمريح، `1500` للعائلي) عند إرسال نقطتين متطابقتين (`0.1` كم)، ورفض الإحداثيات الخاطئة (`400`) أو المعالم غير الموجودة (`404`).
+3. التحقق من منع الراكب والسائق ومدير التقارير من إنشاء أو تعديل الفئات أو التسعير أو المعالم (`403 INSUFFICIENT_PERMISSIONS`)، ونجاح المدير العام في إنشاء وتحديث فئة مركبة ومنع تكرار الكود (`409`)، وإنشاء قاعدتي تسعير متتاليتين لنفس الفئة والتأكد من تعطيل القاعدة السابقة تلقائياً، ورفض `minimum_fare < base_fare` (`400`)، وإضافة وتحديث معلم مرجعي، والتحقق من تدوين جميع العمليات الـ 7 في `admin_audit_logs`.
+
+---
+
+### 7. تفاصيل ما أُنجز في الدفعة السادسة (Batch 6): دورة حياة طلبات الرحلات (`ride_requests`) والرحلات الفعلية (`rides`) ومشغلات آلة الحالة (`State Machine`)
+
+#### أ) المدققات والخدمات (`validators`, `services`)
+* **[`backend/src/validators/ride.validator.js`](../../backend/src/validators/ride.validator.js):**
+  * مدققات: `validateRideIdParam`, `validateRequestIdParam`, `validateCreateRideRequest` (دعم تحديد نقطتي الانطلاق والوصول بإحداثيات مباشرة أو عبر `pickup_location_id` و `dropoff_location_id`، مع تحديد الفئة بـ `category_id` أو `category_code`), `validateAcceptRideRequest`, `validateCancelRideRequest` (اشتراط `cancellation_reason`), `validateUpdateRideStatus` (التحقق من الانتقال إلى `arriving`, `in_progress`, `completed`, `cancelled` واشتراط `cancellation_reason` عند الإلغاء), و `validateListRidesQuery`.
+* **[`backend/src/services/ride.service.js`](../../backend/src/services/ride.service.js):**
+  * **دورة حياة طلبات الرحلات (`ride_requests`):**
+    * `createRideRequest(passengerUserId, payload)`: تعمل داخل `withTransaction`؛ تقوم أولاً بتحديث أي طلبات `pending` منتهية الصلاحية (`expires_at < now()`) للراكب إلى `'expired'` لتفادي المنع عبر الفهرس الفريد الجزئي **`ux_requests_one_pending_per_passenger`**، وتتحقق من عدم وجود طلب معلّق ساري المفعول (`409 ACTIVE_RIDE_REQUEST_EXISTS`) أو رحلة جارية للراكب (`409 ACTIVE_RIDE_EXISTS`)، وتحسب المسافة والزمن والأجرة المسبقة عبر **`fn_calculate_fare`**، وتدرج الطلب وتجلب أقرب السائقين المتاحين (`online` + `approved`) الذين يملكون مركبة نشطة من نفس الفئة مع بث إشعار فوري عبر `Socket.IO`.
+    * `getMyActiveRideRequest(passengerUserId)` و `cancelRideRequest(passengerUserId, requestId, payload)`: جلب أو إلغاء الطلب المعلّق مع ضبط `cancelled_at = now()` لتحقيق قيد `chk_requests_cancelled_at` والتحقق من ملكية الراكب للطلب.
+    * `listAvailableRideRequestsForDriver(driverUserId, query)`: جلب الطلبات المعلّقة غير المنتهية المطابقة لفئات مركبات السائق النشطة، مرتبة تصاعدياً حسب المسافة من موقع السائق الحالي (`distance_to_pickup_km`).
+  * **دورة حياة الرحلات الفعلية (`rides` ومشغلات `State Machine`):**
+    * `acceptRideRequest(driverUserId, requestId, payload)`: اختيار مركبة السائق النشطة المطابقة للفئة وتنفيذ `INSERT INTO rides` داخل `withTransaction` مع الاعتماد الكامل على مشغلي PostgreSQL **`trg_fn_rides_before_insert`** (قفل الطلب والسائق `FOR UPDATE` وفحص الأهلية والفئة وتعبئة `passenger_id` و `accepted_at`) و **`trg_fn_rides_after_insert`** (تحويل الطلب إلى `'accepted'` والسائق إلى `'on_trip'`).
+    * `updateRideStatus(actorUser, rideId, payload)`: التحقق من صلاحية الطرف المتصل (السائق المخصص لمراحل `arriving` / `in_progress` / `completed`، أو الراكب/السائق/الإدارة للإلغاء `cancelled` مع تحديد `cancelled_by`)، وتنفيذ `UPDATE rides` مع الاعتماد على مشغلي **`trg_fn_rides_before_update`** (حراسة انتقالات الحالة وحساب المدة الفعلية و `final_fare` عبر `fn_calculate_fare`) و **`trg_fn_rides_after_status_change`** (منح نقاط الولاء في `loyalty_transactions`، وتحديث عدادات الرحلات في `passengers` و `drivers`، وإعادة السائق تلقائياً إلى `'online'`).
+    * `getRideById`, `listMyRides`, `listAdminRides`, و `adminForceCancelRide`: عرض تفاصيل وسجل الرحلات مع نقاط التتبع وحركة نقاط الولاء، والإلغاء الإداري القسري الموثق في `admin_audit_logs` (`'ADMIN_CANCEL_RIDE'`).
+
+#### ب) المتحكم والمسارات (`backend/src/controllers/ride.controller.js`, `backend/src/routes/ride.routes.js`)
+
+| الوظيفة | Method | Endpoint | الحماية والصلاحية | الجداول / المشغلات / الدوال المستخدمة |
+| :--- | :--- | :--- | :--- | :--- |
+| إنشاء طلب رحلة جديد للراكب | `POST` | `/api/v1/ride-requests` | `passenger.rides.request` | `ride_requests`, `pricing_rules`, `locations`, `fn_calculate_fare`, `ux_requests_one_pending_per_passenger` |
+| جلب طلب الرحلة النشط للراكب | `GET` | `/api/v1/ride-requests/active` | دور `passenger` | `ride_requests`, `rides`, `vehicle_categories` |
+| إلغاء طلب رحلة معلّق (`pending`) | `PATCH` | `/api/v1/ride-requests/:id/cancel` | `passenger.rides.cancel` | `ride_requests` (`chk_requests_cancelled_at`) |
+| عرض الطلبات المتاحة القريبة للسائق | `GET` | `/api/v1/driver/ride-requests/available` | `driver.rides.accept` | `ride_requests`, `drivers`, `vehicles`, `driver_realtime_locations` |
+| قبول طلب رحلة وإنشاء رحلة فعلية | `POST` | `/api/v1/driver/ride-requests/:id/accept` | `driver.rides.accept` | `rides`, `ride_requests`, `drivers`, `trg_fn_rides_before_insert`, `trg_fn_rides_after_insert` |
+| سجل رحلات الراكب أو السائق | `GET` | `/api/v1/rides/my` | `authenticate` | `rides`, `ride_requests`, `vehicle_categories`, `users`, `vehicles` |
+| تفاصيل رحلة محددة مع مسار التتبع | `GET` | `/api/v1/rides/:id` | `authenticate` (طرف أو إدارة) | `rides`, `ride_requests`, `ride_tracking`, `loyalty_transactions` |
+| تحديث حالة الرحلة (`State Machine`) | `PATCH` | `/api/v1/rides/:id/status` | `authenticate` (طرف أو إدارة) | `rides`, `loyalty_transactions`, `trg_fn_rides_before_update`, `trg_fn_rides_after_status_change` |
+| استعراض ومراقبة جميع الرحلات للإدارة | `GET` | `/api/v1/admin/rides` | `rides.view` | `rides`, `ride_requests`, `users`, `vehicles` |
+| إلغاء إداري طارئ لرحلة نشطة | `PATCH` | `/api/v1/admin/rides/:id/cancel` | `rides.manage` | `rides`, `drivers`, `admin_audit_logs` (`ADMIN_CANCEL_RIDE`) |
+
+#### ج) الاختبارات التكاملية المنفذة للدفعة السادسة (`backend/tests/ride.test.js`)
+تم تنفيذ **3 مجموعات اختبار تكاملية شاملة** (ليصبح الإجمالي الكلي **`25/25 pass` بنسبة نجاح 100%**)، مع تنظيف كامل للبيانات المؤقتة واستعادة العدادات التأسيسية لسارة والسائق الأول في `after()`:
+1. منع الراكب المرتبط برحلة نشطة (`khaled@example.com`) من إنشاء طلب جديد (`409 ACTIVE_RIDE_EXISTS`)، وإنشاء طلب رحلة جديد لسارة (`201`)، ورفض إنشاء طلب ثانٍ متزامن (`409 ACTIVE_RIDE_REQUEST_EXISTS`)، واختبار التحويل التلقائي للطلب المنتهي زمنياً (`expires_at < now()`) إلى `'expired'` عند إنشاء طلب جديد، ومنع راكب آخر من إلغاء طلب سارة (`403 FORBIDDEN_REQUEST_OWNER`)، وإلغاء الطلب المعلّق بنجاح.
+2. استعراض الطلبات القريبة لدى السائق المتاح (`driver1`)، ورفض قبول الطلب من سائق مشغول برحلة جارية (`driver2` -> `422 BUSINESS_RULE_VIOLATION` من مشغل PostgreSQL)، وقبول الطلب من `driver1` والتأكد من تحول الطلب تلقائياً إلى `'accepted'` والسائق إلى `'on_trip'`، ورفض القفز غير الصحيح في آلة الحالة (`accepted -> completed` -> `422`)، وتنفيذ التدرج الكامل (`accepted -> arriving -> in_progress -> completed`) والتأكد من حساب `final_fare = 1640` ريال ومنح `16` نقطة ولاء في `loyalty_transactions` وعودة السائق تلقائياً إلى `'online'`.
+3. اختبار إلغاء رحلة نشطة من الراكب وعودة السائق إلى `'online'`، ومنع غير المخولين من استعراض أو إلغاء رحلات الإدارة (`403`)، وتنفيذ الإلغاء الإداري القسري (`PATCH /api/v1/admin/rides/:id/cancel`) والتحقق من تسجيل `ADMIN_CANCEL_RIDE` في `admin_audit_logs`.
+
+---
+
+### 8. تفاصيل ما أُنجز في الدفعة السابعة (Batch 7): نظام الجودة والسلامة والطوارئ (`ratings`, `complaints`, `lost_items`, `sos_alerts`, `emergency_contacts`)
+
+#### أ) المدققات والخدمات (`validators`, `services`)
+* **[`backend/src/validators/safety.validator.js`](../../backend/src/validators/safety.validator.js):**
+  * مدققات: `validateIdParam`, `validateCreateRating` (درجة التقييم `1..5` ومعرف الرحلة), `validateCreateComplaint`, `validateResolveComplaint` (فرض قيد `chk_complaints_resolution` باشتراط `admin_response` / `resolution_notes` عند التحويل إلى `resolved` أو `rejected`), `validateCreateLostItem`, `validateUpdateLostItemStatus`, `validateCreateSosAlert` (فحص `ride_id` وإحداثيات `latitude` و `longitude`), `validateUpdateSosStatus`, `validateCreateEmergencyContact`, `validateUpdateEmergencyContact`, و `validateSafetyListQuery`.
+* **[`backend/src/services/safety.service.js`](../../backend/src/services/safety.service.js):**
+  * **خدمات التقييمات (`ratings`):**
+    * `createRideRating(actorUser, payload, routeRideId)`: إدراج التقييم داخل `withTransaction` مع الاعتماد على مشغلي PostgreSQL **`trg_fn_ratings_before_insert`** (التحقق من أن الرحلة `completed` وأن المقيِّم طرف فيها وتحديد `rater_type` و `rated_user_id` تلقائياً) و **`trg_fn_refresh_driver_rating`** (إعادة حساب وتحديث `drivers.rating_avg` و `drivers.total_ratings` تلقائياً)، وترجمة خطأ التكرار (`23505`) إلى `409 RATING_ALREADY_SUBMITTED`.
+    * `listRideRatings` و `listMyRatings`: استعراض تقييمات الرحلة وتقييمات المستخدم الصادرة والواردة مع متوسط التقييم.
+  * **خدمات الشكاوى (`complaints`):**
+    * `createComplaint`, `listMyComplaints`, `listAllComplaints`, و `resolveComplaint`: تقديم الشكوى محمياً بمشغل **`trg_fn_require_ride_party('user_id')`**، ومعالجة الشكاوى إدارياً مع ضبط `resolved_at = now()` وتوثيق `'RESOLVE_COMPLAINT'` في `admin_audit_logs`.
+  * **خدمات المفقودات (`lost_items`):**
+    * `reportLostItem`, `listMyLostItems`, `listAllLostItems`, و `updateLostItemStatus`: تسجيل بلاغات المفقودات محمياً بمشغل **`trg_fn_require_ride_party('reported_by')`**، وتحديث حالة البلاغ (`found` -> `returned`) مع توثيق `'UPDATE_LOST_ITEM_STATUS'` في `admin_audit_logs`.
+  * **خدمات نداءات الاستغاثة الطارئة (`sos_alerts`):**
+    * `triggerSosAlert`, `listMySosAlerts`, `listAllSosAlerts`, و `updateSosAlertStatus`: إدراج نداء الاستغاثة محمياً بمشغل **`trg_fn_require_ride_party('triggered_by', 'active')`** (الذي يشترط أن تكون الرحلة نشطة وأن المرسل طرف فيها)، وإرفاق قائمة أرقام الطوارئ وبث الحدث العاجل **`sos:alert:new`** فوراً عبر `Socket.IO` إلى غرفة العمليات `admin:live-map` وغرفة الرحلة `ride:<rideId>`، وتوثيق استجابة المشرف `'UPDATE_SOS_ALERT'` في `admin_audit_logs`.
+  * **خدمات جهات وأرقام الطوارئ (`emergency_contacts`):**
+    * `listEmergencyContacts`, `addEmergencyContact`, `updateEmergencyContact`, و `deleteEmergencyContact`: إدارة جهات اتصال الطوارئ في قاعدة البيانات مع التبديل التلقائي لعلامة `is_primary` لضمان جهة أساسية واحدة للمستخدم.
+
+#### ب) المتحكم والمسارات (`backend/src/controllers/safety.controller.js`, `backend/src/routes/safety.routes.js`)
+
+| الوظيفة | Method | Endpoint | الحماية والصلاحية | الجداول / المشغلات المستخدمة |
+| :--- | :--- | :--- | :--- | :--- |
+| إضافة تقييم للرحلة | `POST` | `/api/v1/ratings` و `/api/v1/rides/:rideId/ratings` | `authenticate` | `ratings`, `drivers`, `trg_fn_ratings_before_insert`, `trg_fn_refresh_driver_rating` |
+| عرض سجل تقييماتي | `GET` | `/api/v1/ratings/my` | `authenticate` | `ratings`, `users` |
+| عرض تقييمات رحلة محددة | `GET` | `/api/v1/rides/:rideId/ratings` | `authenticate` (طرف أو إدارة) | `ratings`, `rides`, `users` |
+| تقديم شكوى جديدة | `POST` | `/api/v1/complaints` | `authenticate` | `complaints`, `trg_fn_require_ride_party` |
+| عرض شكاواي | `GET` | `/api/v1/complaints/my` | `authenticate` | `complaints` |
+| استعراض جميع الشكاوى للإدارة | `GET` | `/api/v1/admin/complaints` | `complaints.manage` | `complaints`, `users` |
+| معالجة وحل شكوى من الإدارة | `PATCH` | `/api/v1/admin/complaints/:id` | `complaints.manage` | `complaints`, `admin_audit_logs` (`chk_complaints_resolution`) |
+| الإبلاغ عن مفقودات في رحلة | `POST` | `/api/v1/lost-items` | `authenticate` | `lost_items`, `trg_fn_require_ride_party` |
+| عرض بلاغات المفقودات الخاصة بي | `GET` | `/api/v1/lost-items/my` | `authenticate` | `lost_items`, `rides` |
+| استعراض جميع المفقودات للإدارة | `GET` | `/api/v1/admin/lost-items` | `lost_items.manage` | `lost_items`, `users` |
+| تحديث حالة بلاغ مفقودات | `PATCH` | `/api/v1/admin/lost-items/:id` | `lost_items.manage` | `lost_items`, `admin_audit_logs` |
+| إطلاق نداء استغاثة طارئ `SOS` | `POST` | `/api/v1/sos` | `authenticate` | `sos_alerts`, `emergency_contacts`, `trg_fn_require_ride_party` + `Socket.IO` |
+| عرض سجل استغاثاتي | `GET` | `/api/v1/sos/my` | `authenticate` | `sos_alerts` |
+| استعراض نداءات الاستغاثة للإدارة | `GET` | `/api/v1/admin/sos` | `sos.manage` | `sos_alerts`, `users` |
+| الاستجابة أو إغلاق نداء استغاثة | `PATCH` | `/api/v1/admin/sos/:id` | `sos.manage` | `sos_alerts`, `admin_audit_logs` + `Socket.IO` |
+| عرض جهات وأرقام الطوارئ | `GET` | `/api/v1/emergency-contacts` | `authenticate` | `emergency_contacts` |
+| إضافة جهة اتصال طوارئ | `POST` | `/api/v1/emergency-contacts` | `authenticate` | `emergency_contacts` (`uq_emergency_service_city`) |
+| تحديث جهة اتصال طوارئ | `PATCH` | `/api/v1/emergency-contacts/:id` | `authenticate` | `emergency_contacts` |
+| حذف جهة اتصال طوارئ | `DELETE` | `/api/v1/emergency-contacts/:id` | `authenticate` | `emergency_contacts` |
+
+#### ج) الاختبارات التكاملية المنفذة للدفعة السابعة (`backend/tests/safety.test.js`)
+تم تنفيذ **3 مجموعات اختبار تكاملية شاملة** (ليصبح الإجمالي الكلي **`28/28 pass` بنسبة نجاح 100%**)، مع تنظيف كامل للبيانات المؤقتة واستعادة المعدلات التأسيسية في `after()`:
+1. استعراض تقييمات الرحلة `#1`، ومنع تقييم رحلة جارية غير مكتملة (`ride #2` -> `422` من `trg_fn_ratings_before_insert`)، ومنع غير أطراف الرحلة من تقييمها (`422`)، وتقييم السائق والراكب على رحلة مكتملة والتحقق من أن المشغل **`trg_fn_refresh_driver_rating`** حدّث `drivers.rating_avg` تلقائياً إلى `4.50` و `total_ratings` إلى `2`، ومنع تكرار التقييم (`409 RATING_ALREADY_SUBMITTED`)، وتأكيد منع تعديل سجلات `ratings` عبر المشغل **`trg_fn_block_update`** برمز `P0001`.
+2. منع غير أطراف الرحلة من تقديم شكوى أو بلاغ مفقودات (`422` من `trg_fn_require_ride_party`)، ونجاح الراكبة في تقديمهما (`201`)، ورفض حل الشكوى إدارياً بدون `resolution_notes` (`400`)، وحل الشكوى وتحديث حالة المفقودات (`found` -> `returned`) مع التحقق من التوثيق في `admin_audit_logs`.
+3. استعراض وإضافة وتحديث وحذف جهات الطوارئ والتحقق من التبديل التلقائي لـ `is_primary`، ومنع إطلاق `SOS` على رحلة غير نشطة (`ride #1` -> `422`)، ونجاح إطلاق `SOS` على الرحلة الجارية `#2` واستجابة المشرف وإغلاق النداء مع التوثيق في `admin_audit_logs`.
+
+---
+
+### 9. تفاصيل ما أُنجز في الدفعة الثامنة (Batch 8): برنامج الولاء والمكافآت (`loyalty_rewards`, `loyalty_transactions`, و `fn_redeem_reward`)، نظام الإشعارات (`notifications`)، لوحة مؤشرات الإدارة (`vw_admin_dashboard_kpis`)، وإعدادات النظام (`system_settings`)
+
+#### أ) المدققات والخدمات (`validators`, `services`)
+* **[`backend/src/validators/system.validator.js`](../../backend/src/validators/system.validator.js):**
+  * مدققات: `validateIdParam`, `validateSettingKeyParam` (التحقق من مفتاح الإعداد الأساسي `setting_key`), `validateCreateLoyaltyReward`, `validateUpdateLoyaltyReward` (التحقق من `points_required > 0` و `discount_amount > 0`), `validateLoyaltyTransactionsQuery`, `validateListNotificationsQuery`, `validateAdminSendNotification` (دعم الإرسال لمستخدم محدد `user_id` أو لدور `role_code` أو للجميع `broadcast: true`), و `validateUpdateSystemSetting`.
+* **[`backend/src/services/system.service.js`](../../backend/src/services/system.service.js):**
+  * **برنامج الولاء والمكافآت (`loyalty_rewards`, `loyalty_transactions`, `fn_redeem_reward`):**
+    * `listActiveLoyaltyRewards`, `getMyLoyaltySummaryAndHistory`, و `redeemLoyaltyReward`: استعراض المكافآت وملخص الرصيد والحركات، واستدعاء دالة PostgreSQL **`SELECT fn_redeem_reward($1, $2)`** داخل `withTransaction` لتنفيذ قفل السجل (`FOR UPDATE`) والتحقق من كفاية النقاط وخصمها وإدراج حركة `'redeemed'` ذرياً، مع إنشاء إشعار فوري للراكب وبثه عبر `Socket.IO` (`notification:new`).
+    * `listAllLoyaltyRewardsAdmin`, `createLoyaltyReward`, `updateLoyaltyReward`, و `listAllLoyaltyTransactionsAdmin`: إدارة المكافآت وتوثيق `'CREATE_LOYALTY_REWARD'` و `'UPDATE_LOYALTY_REWARD'` في `admin_audit_logs`.
+  * **نظام الإشعارات (`notifications` + `Socket.IO`):**
+    * `listMyNotifications` (مع عداد `unread_count`), `markNotificationAsRead` (ضبط `is_read = TRUE` و `read_at = COALESCE(read_at, now())` لتحقيق قيد `chk_notifications_read`), `markAllMyNotificationsAsRead`, و `sendAdminNotification` (الإرسال الفردي أو الجماعي حسب الدور أو العام مع البث اللحظي وتوثيق `'SEND_NOTIFICATION'` في `admin_audit_logs`).
+  * **لوحة مؤشرات الإدارة والتحليلات (`vw_admin_dashboard_kpis`):**
+    * `getAdminDashboardKpisAndAnalytics()`: جلب المؤشرات العشرة من العرض **`vw_admin_dashboard_kpis`** مشفوعةً بتوزيع الرحلات والطلبات والسائقين وأداء فئات المركبات وأحدث النشاطات.
+  * **إعدادات النظام العامة (`system_settings`):**
+    * `listPublicSettings`, `listAllSystemSettingsAdmin`, و `updateSystemSetting`: تحديث قيمة الإعداد مع ضبط **`updated_at = now()` و `updated_by = adminId` صراحةً** في الاستعلام وتوثيق `'UPDATE_SYSTEM_SETTING'` في `admin_audit_logs`.
+
+#### ب) المتحكم والمسارات (`backend/src/controllers/system.controller.js`, `backend/src/routes/system.routes.js`)
+
+| الوظيفة | Method | Endpoint | الحماية والصلاحية | الجداول / الدوال / العروض المستخدمة |
+| :--- | :--- | :--- | :--- | :--- |
+| عرض مكافآت الولاء النشطة | `GET` | `/api/v1/loyalty/rewards` | `authenticate` | `loyalty_rewards` |
+| ملخص وسجل نقاط الولاء للراكب | `GET` | `/api/v1/loyalty/my` | دور `passenger` | `passengers`, `loyalty_transactions`, `loyalty_rewards` |
+| استبدال مكافأة ولاء ذرياً | `POST` | `/api/v1/loyalty/redeem/:rewardId` | `passenger.loyalty.redeem` | **`fn_redeem_reward`**, `loyalty_transactions`, `notifications` + `Socket.IO` |
+| عرض جميع مكافآت الولاء للإدارة | `GET` | `/api/v1/admin/loyalty-rewards` | `loyalty.manage` | `loyalty_rewards`, `loyalty_transactions` |
+| إنشاء مكافأة ولاء جديدة | `POST` | `/api/v1/admin/loyalty-rewards` | `loyalty.manage` | `loyalty_rewards`, `admin_audit_logs` |
+| تحديث مكافأة ولاء | `PATCH` | `/api/v1/admin/loyalty-rewards/:id` | `loyalty.manage` | `loyalty_rewards`, `admin_audit_logs` |
+| سجل جميع حركات الولاء للإدارة | `GET` | `/api/v1/admin/loyalty-transactions` | `loyalty.manage` | `loyalty_transactions`, `users`, `loyalty_rewards` |
+| عرض إشعاراتي وعداد غير المقروءة | `GET` | `/api/v1/notifications/my` | `authenticate` | `notifications` |
+| تعليم إشعار محدد كمقروء | `PATCH` | `/api/v1/notifications/:id/read` | `authenticate` | `notifications` (`chk_notifications_read`) |
+| تعليم كافة إشعاراتي كمقروءة | `PATCH` | `/api/v1/notifications/read-all` | `authenticate` | `notifications` (`chk_notifications_read`) |
+| إرسال إشعار إداري (فردي/دور/عام) | `POST` | `/api/v1/admin/notifications` | `notifications.send` | `notifications`, `users`, `admin_audit_logs` + `Socket.IO` |
+| مؤشرات لوحة التحكم والتحليلات | `GET` | `/api/v1/admin/dashboard/kpis` | `reports.view` | **`vw_admin_dashboard_kpis`**, `rides`, `drivers`, `vehicle_categories` |
+| عرض إعدادات النظام العامة | `GET` | `/api/v1/settings` | `authenticate` | `system_settings` |
+| عرض كافة إعدادات النظام للإدارة | `GET` | `/api/v1/admin/settings` | `settings.manage` | `system_settings` |
+| تحديث إعداد نظام | `PATCH` | `/api/v1/admin/settings/:key` | `settings.manage` | `system_settings` (`updated_at = now()`), `admin_audit_logs` |
+
+#### ج) الاختبارات التكاملية المنفذة للدفعة الثامنة (`backend/tests/system.test.js`)
+تم تنفيذ **3 مجموعات اختبار تكاملية شاملة** (ليصبح الإجمالي الكلي **`31/31 pass` بنسبة نجاح 100%**)، مع تنظيف كامل للبيانات المؤقتة واستعادة رصيد ولاء سارة (`7` نقاط) وحالة الإشعارات والإعدادات التأسيسية في `after()`:
+1. استعراض المكافآت النشطة (`3` مكافآت تأسيسية)، والتحقق من ملخص ولاء الراكبة سارة (`7` نقاط رصيد حالي = `17` مكتسبة − `10` مستبدلة)، وإنشاء وتحديث مكافأة ولاء من الإدارة، ورفض استبدال مكافأة تتطلب نقاطاً أكبر من رصيد الراكبة عبر `fn_redeem_reward` برمز `422 BUSINESS_RULE_VIOLATION`، ونجاح استبدال مكافأة مناسبة والتحقق من خصم النقاط ذرياً وإدراج حركة `'redeemed'` وإنشاء الإشعار.
+2. جلب إشعارات المستخدم والتحقق من `unread_count`، وإرسال إشعار إداري لمستخدم محدد ولجميع السائقين، ومنع مستخدم آخر من تعليم إشعار لا يخصه كمقروء (`404`)، وتعليم إشعار محدد ثم جميع الإشعارات كمقروءة مع التحقق من قيد `chk_notifications_read`.
+3. التحقق من السماح لمدير التقارير (`reports_viewer`) والمدير العام بعرض `GET /api/v1/admin/dashboard/kpis` ومنع الراكب والسائق (`403`)، ومطابقة المؤشرات العشرة مع القيم التأسيسية، واستعراض وتحديث إعدادات النظام في `system_settings` والتحقق من تحديث `updated_at` صراحةً وتوثيق جميع العمليات في `admin_audit_logs`.
+
+---
+
+### 10. تفاصيل طبقة البث والتتبع اللحظي عبر Socket.IO (`Real-Time WebSocket Tracking` — الدفعة التاسعة Batch 9)
 
 #### أ) التهيئة، المصادقة اللحظية، والإغلاق الآمن (`backend/src/sockets/index.js`, `backend/server.js`)
 * **[`backend/src/sockets/index.js`](../../backend/src/sockets/index.js):**
@@ -372,6 +574,27 @@ backend/
 
 ---
 
+### 11. تفاصيل الدفعة العاشرة والأخيرة (Batch 10): توثيق واجهات `OpenAPI 3.0.3 / Swagger UI` والاختبار التكاملي الشامل النهائي (`End-to-End Verification`)
+
+#### أ) مواصفة `OpenAPI 3.0.3` وعارض التوثيق التفاعلي (`src/docs/openapi.spec.js`, `src/routes/docs.routes.js`)
+* **[`backend/src/docs/openapi.spec.js`](../../backend/src/docs/openapi.spec.js):**
+  * يصدر وثيقة `OpenAPI 3.0.3` متكاملة تضم المجموعات الوظيفية الثماني (`tags`)، ونظام حماية `BearerAuth (JWT)`، ونماذج الاستجابات القياسية والـ 16 نوع `ENUM`، وتوثيق مسارات الـ REST API المنفذة عبر الدفعات 1 إلى 10، بالإضافة إلى قسم **`x-socketio-documentation`** الذي يوثق غرف وأحداث `Socket.IO` اللحظية.
+* **[`backend/src/routes/docs.routes.js`](../../backend/src/routes/docs.routes.js):**
+  * `GET /api/v1/openapi.json`: يعيد وثيقة المواصفة الكاملة بصيغة JSON (`200 OK`).
+  * `GET /api/v1/docs`: يقدم صفحة التوثيق التفاعلي الكاملة (`Swagger UI`) مع ترويسة `Content-Security-Policy` مخصصة لتشغيل الواجهة التفاعلية وتجربة المسارات مباشرةً من المتصفح.
+
+#### ب) الاختبار التكاملي الشامل النهائي ورحلة النظام الكاملة (`backend/tests/e2e.openapi.test.js`)
+تم تنفيذ **مجموعتي اختبار تكامليتين شاملتين** في [`backend/tests/e2e.openapi.test.js`](../../backend/tests/e2e.openapi.test.js) (ليصل الإجمالي النهائي لحزمة الاختبارات إلى **`33/33 pass` بنسبة نجاح 100% عبر 10 ملفات اختبار**):
+1. التحقق من صحة وشمولية مواصفة `GET /api/v1/openapi.json` (`openapi === '3.0.3'`, الـ 8 `tags`, `BearerAuth`, `x-socketio-documentation`, وكافة المسارات الرئيسية) وصفحة `GET /api/v1/docs` (`200 OK`, `text/html`).
+2. **اختبار الرحلة الذهبية المتكاملة (`End-to-End Golden Journey`):**
+   * **الخطوة 1 (Batch 5):** استعراض المعالم المرجعية في إب وحساب الأجرة المسبقة بين جامعة إب والمعاين عبر `POST /api/v1/pricing/estimate` (`fn_calculate_fare`).
+   * **الخطوة 2 (Batch 6):** إنشاء طلب رحلة من الراكبة سارة (`POST /api/v1/ride-requests`)، واستعراضه وقبوله من السائق الأول (`POST /api/v1/driver/ride-requests/:id/accept`) وتحوله تلقائياً إلى `on_trip`.
+   * **الخطوة 3 (Batches 6 & 8):** تدرج آلة الحالة (`arriving -> in_progress -> completed` بمسافة `5.0` كم ومدة `15` دقيقة)، والتحقق من حساب `final_fare = 1800` ريال ومنح `18` نقطة ولاء تلقائياً ليصبح رصيد سارة `25` نقطة وعودة السائق إلى `online`.
+   * **الخطوة 4 (Batch 7):** تقييم السائق من الراكبة سارة (`POST /api/v1/ratings`) والتحقق من تحديث `drivers.rating_avg` و `total_ratings` تلقائياً.
+   * **الخطوة 5 (Batch 8):** استبدال مكافأة الولاء (`POST /api/v1/loyalty/redeem/1` عبر `fn_redeem_reward`) ليصبح رصيد سارة `15` نقطة، والتحقق من وصول إشعار الاستبدال في `GET /api/v1/notifications/my`، وتحديث مؤشرات `GET /api/v1/admin/dashboard/kpis` (`completed_rides = 2`, `total_fares_yer = 3520`).
+
+---
+
 ## ثالثاً: سجل المشكلات المكتشفة والحلول الهندسية المطبّقة
 
 1. **إزالة تحذير `pg` (`DeprecationWarning: Calling client.query() when the client is already executing a query`):**
@@ -392,28 +615,60 @@ backend/
 
 ---
 
-## رابعاً: خارطة الطريق المتبقية وطريقة التشغيل والاختبار
+## رابعاً: حالة الإنجاز النهائية وطريقة التشغيل والاختبار
 
-### الدفعات الخمس المتبقية من الخطوة الثانية (Backend)
-* **الدفعة 5 (التالية):** التسعير (عبر `fn_calculate_fare`)، فئات المركبات (`vehicle_categories`)، والمعالم المرجعية (`locations`).
-* **الدفعة 6:** دورة حياة طلبات الرحلات والرحلات الفعلية (مع مشغلات `State Machine`).
-* **الدفعة 7:** الجودة والسلامة (`Ratings`, `Complaints`, `Lost Items`, `SOS`, `Emergency Contacts`).
-* **الدفعة 8:** برنامج الولاء (`fn_redeem_reward`)، الإشعارات، ومؤشرات `vw_admin_dashboard_kpis` وإعدادات النظام.
-* **الدفعة 9 (أُنجزت مبكراً ✅):** طبقة التتبع والبث اللحظي (`Socket.IO`).
-* **الدفعة 10:** توثيق واجهات `OpenAPI / Swagger` والاختبار الشامل النهائي.
+### حالة الدفعات العشر للخادم الخلفي (Backend — مكتملة 100% ✅)
+* **الدفعة 1 (مكتملة ✅):** النواة التشغيلية، الاتصال بـ PostgreSQL 18.3، الثوابت، ومعالج الأخطاء المركزي (`5/5 pass`).
+* **الدفعة 2 (مكتملة ✅):** المصادقة، التسجيل الذري، تدوير التوكن `SHA-256`، وحراس `RBAC` (`6/6 pass`).
+* **الدفعة 3 (مكتملة ✅):** إدارة المستخدمين، الأدوار والصلاحيات، وسجل التدقيق `admin_audit_logs` (`3/3 pass`).
+* **الدفعة 4 (مكتملة ✅):** إدارة السائقين، المركبات، الوثائق، التوفر، والموقع اللحظي (`3/3 pass`).
+* **الدفعة 5 (مكتملة ✅):** التسعير المسبق (`fn_calculate_fare`)، فئات المركبات، والمعالم المرجعية (`3/3 pass`).
+* **الدفعة 6 (مكتملة ✅):** دورة حياة طلبات الرحلات والرحلات الفعلية ومشغلات `State Machine` (`3/3 pass`).
+* **الدفعة 7 (مكتملة ✅):** الجودة والسلامة والطوارئ (`Ratings`, `Complaints`, `Lost Items`, `SOS`, `Emergency Contacts`) (`3/3 pass`).
+* **الدفعة 8 (مكتملة ✅):** برنامج الولاء (`fn_redeem_reward`)، الإشعارات، مؤشرات `vw_admin_dashboard_kpis`، وإعدادات النظام (`3/3 pass`).
+* **الدفعة 9 (مكتملة ✅):** طبقة التتبع والبث اللحظي عبر `Socket.IO` (`2/2 pass`).
+* **الدفعة 10 (مكتملة ✅):** توثيق واجهات `OpenAPI 3.0.3 / Swagger UI` والاختبار التكاملي الشامل النهائي `E2E` (`2/2 pass`).
 
-### أوامر التشغيل والتحقق السريعة لما تم إنجازه
+### أوامر التشغيل والتحقق السريعة
 ```powershell
-# 1. التحقق من سلامة قاعدة البيانات
+# 1. التحقق من سلامة قاعدة البيانات (26 جدولاً + مؤشرات KPIs)
 powershell -ExecutionPolicy Bypass -File d:\axkar\fainal_msarry\scripts\verify_postgres.ps1
 
-# 2. تشغيل كافة الاختبارات التكاملية (19 اختباراً بالتسلسل الآمن)
+# 2. تشغيل كافة الاختبارات التكاملية (33 اختباراً بالتسلسل الآمن عبر 10 ملفات اختبار)
 cd d:\axkar\fainal_msarry\backend
 npm test
 
-# 3. تشغيل الخادم الخلفي (HTTP + Socket.IO)
+# 3. تشغيل الخادم الخلفي (HTTP + Socket.IO + Swagger UI على /api/v1/docs)
 npm start
 # أو في وضع التطوير التلقائي:
 npm run dev
+
+# 4. الوصول إلى لوحة تحكم مساري الإدارية المتكاملة (Admin Dashboard SPA):
+# تصفح: http://localhost:5000/admin/
 ```
+
+---
+
+## خامساً: إنجاز لوحة التحكم الرئيسية للمدير (Masari Admin Dashboard — Phase 3)
+
+تم بحمد الله بناء وتكامل لوحة التحكم الإدارية بالكامل في مجلد [`admin_dashboard/`](../admin_dashboard) وربطها تخديمياً ومباشراً بالخادم الخلفي وقاعدة بيانات `masari_db` وشبكة `Socket.IO`:
+
+1. **الربط المعماري والتخديم المباشر:**
+   * تم تفعيل تخديم ملفات لوحة التحكم في Express عبر المسار `GET /admin/` في [`backend/src/app.js`](../backend/src/app.js).
+   * ضبط سياسة `helmet.contentSecurityPolicy` لتسمح بمصادر CDN المعتمدة (Tailwind CSS, Leaflet Maps, Chart.js, Lucide Icons, Socket.IO Client).
+2. **المصادقة وإدارة الجلسات وتدوير التوكن الذري (Auth & Token Rotation):**
+   * وحدة اتصال مركزية [`admin_dashboard/js/api.js`](../admin_dashboard/js/api.js) تعترض استجابات `401` لتدوير الرمز تلقائياً عبر `POST /api/v1/auth/refresh` دون مقاطعة جلسة العمل، وتدعم تسجيل الخروج وتغيير كلمة المرور.
+   * تكيف ديناميكي مع الصلاحيات الـ 41 والأدوار الـ 7 عبر [`admin_dashboard/js/auth.js`](../admin_dashboard/js/auth.js) لإخفاء وتفعيل أزرار العمليات حسب صلاحيات المشرف المستمدة من `vw_user_permissions`.
+3. **الأقسام الوظيفية السبعة المتكاملة (All 7 Admin Modules):**
+   * **غرفة القيادة التنفيذية والخريطة الحية ([`dashboard.js`](../admin_dashboard/js/pages/dashboard.js)):** شريط المؤشرات العشرة المستمد من `vw_admin_dashboard_kpis`، رادار خريطة إب التفاعلية عبر `Leaflet` و `Socket.IO` (غرفة `admin:live-map`) لمتابعة حركة السائقين ورسم `short_line` ومؤشرات `ETA` ووميض طوارئ `SOS`، بالإضافة إلى الرسوم البيانية لتوزيع الرحلات وإيرادات الفئات.
+   * **إدارة السائقين والأسطول والوثائق ([`drivers.js`](../admin_dashboard/js/pages/drivers.js)):** استعراض واعتماد وتجميد السائقين مع تحويل حالة التوفر، تدقيق وقبول/رفض الوثائق مع فرض إدخال `rejection_reason` وفق قيد `chk_documents_rejection_reason`، وإدارة حالات تشغيل أسطول المركبات.
+   * **مراقبة الرحلات والعمليات ([`rides.js`](../admin_dashboard/js/pages/rides.js)):** استعراض ومراقبة دورة حياة الرحلات الخمسة (State Machine)، خط التتبع الزمني وتفاصيل الأجرة ونقاط الولاء، والإلغاء الإداري القسري في الطوارئ مع توثيق السبب في سجل التدقيق.
+   * **التسعير المسبق، فئات المركبات، ومعالم إب ([`pricing.js`](../admin_dashboard/js/pages/pricing.js)):** إدارة قواعد التسعير المؤرخة مع احترام قيد التفرد النشط `ux_pricing_one_active_per_category`، إدارة فئات المركبات، محاكي حاسبة الأجرة المسبقة الحتمية عبر دالة PostgreSQL **`fn_calculate_fare`**، وإدارة المعالم المرجعية في إب.
+   * **مركز الأمان والسلامة والطوارئ ([`safety.js`](../admin_dashboard/js/pages/safety.js)):** متابعة نداءات الاستغاثة SOS النشطة والتحرك الفوري وإغلاق البلاغات، معالجة شكاوى الركاب والسائقين مع فرض `resolution_notes`، ومتابعة تسليم المفقودات.
+   * **إدارة المستخدمين والأدوار والتحكم بالوصول ([`users.js`](../admin_dashboard/js/pages/users.js)):** استعراض وفلترة المستخدمين، إنشاء موظفين إداريين جدد، تعليق وتفعيل الحسابات مع إبطال التوكنات، وإسناد مصفوفة الأدوار الـ 7 مع مراعاة مشغل `trg_fn_check_user_profile`.
+   * **برنامج الولاء والإشعارات وإعدادات النظام والتدقيق ([`system.js`](../admin_dashboard/js/pages/system.js)):** إدارة مكافآت وسجلات حركات الولاء عبر `fn_redeem_reward`، بث الإشعارات اللحظية عبر `Socket.IO`، تعديل إعدادات النظام الـ 6، ومستعرض سجل التدقيق الجنائي غير القابل للتعديل (`admin_audit_logs`) مع نافذة مقارنة بصرية (`JSONB Diff Modal`).
+4. **نظام الواجهة الموحدة وتجربة المستخدم الخالية من الأخطاء:**
+   * واجهة عربية أصيلة (`RTL`) بنمط بصري احترافي يدعم الوضعين الليلي والنهاري (Dark/Light mode).
+   * استبدال `alert/confirm/prompt` بنظام نوافذ حوارية تفاعلية [`admin_dashboard/js/modal.js`](../admin_dashboard/js/modal.js) وإشعارات منبثقة ذكية [`admin_dashboard/js/toast.js`](../admin_dashboard/js/toast.js) تُترجم أكواد الـ Backend بدقة.
+
 
