@@ -1,5 +1,6 @@
 const express = require('express');
 const rideController = require('../controllers/ride.controller');
+const driverExtrasController = require('../controllers/driverExtras.controller');
 const validate = require('../middlewares/validate.middleware');
 const { authenticate } = require('../middlewares/auth.middleware');
 const { requirePermission } = require('../middlewares/rbac.middleware');
@@ -44,6 +45,14 @@ rideRequestsRouter.post(
   rideController.acceptRideRequest
 );
 
+rideRequestsRouter.patch(
+  '/:id/cancel',
+  authenticate,
+  requirePermission(PERMISSIONS.PASSENGER_RIDES_CANCEL),
+  validate(validateRideIdParam),
+  rideController.cancelRideRequest
+);
+
 // مسارات الرحلات الفعلية (/api/v1/rides/*)
 const ridesRouter = express.Router();
 
@@ -71,6 +80,13 @@ ridesRouter.patch(
   authenticate,
   validate(validateUpdateRideStatus),
   rideController.updateRideStatus
+);
+
+ridesRouter.post(
+  '/:id/ratings',
+  authenticate,
+  validate(validateRideIdParam),
+  driverExtrasController.createRideRating
 );
 
 module.exports = {

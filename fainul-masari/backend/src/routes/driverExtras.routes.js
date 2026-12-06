@@ -47,8 +47,42 @@ const complaintsRouter = express.Router();
 complaintsRouter.get('/', authenticate, driverExtrasController.listComplaints);
 complaintsRouter.post('/', authenticate, driverExtrasController.createComplaint);
 
+// مسارات محفظة وتقييمات ومكافآت الراكب (/api/v1/passengers/*)
+const passengerExtrasRouter = express.Router();
+
+passengerExtrasRouter.get(
+  '/me/wallet',
+  authenticate,
+  authorizeRoles(ROLES.PASSENGER),
+  driverExtrasController.getPassengerWallet
+);
+
+passengerExtrasRouter.post(
+  '/me/rewards/:rewardId/redeem',
+  authenticate,
+  authorizeRoles(ROLES.PASSENGER),
+  driverExtrasController.redeemPassengerReward
+);
+
+passengerExtrasRouter.get(
+  '/me/ratings',
+  authenticate,
+  authorizeRoles(ROLES.PASSENGER),
+  driverExtrasController.getPassengerRatings
+);
+
+// مسارات أرقام الطوارئ والمفقودات والاستغاثة
+const safetyExtrasRouter = express.Router();
+
+safetyExtrasRouter.get('/emergency-contacts', driverExtrasController.listEmergencyContacts);
+safetyExtrasRouter.get('/lost-items', authenticate, driverExtrasController.listLostItems);
+safetyExtrasRouter.post('/lost-items', authenticate, driverExtrasController.createLostItem);
+safetyExtrasRouter.post('/sos', authenticate, driverExtrasController.createSosAlert);
+
 module.exports = {
   driverExtrasRouter,
   notificationsRouter,
-  complaintsRouter
+  complaintsRouter,
+  passengerExtrasRouter,
+  safetyExtrasRouter
 };

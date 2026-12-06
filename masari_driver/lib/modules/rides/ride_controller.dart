@@ -24,7 +24,7 @@ class RideController extends GetxController {
   final Rxn<ActiveRideModel> activeRide = Rxn<ActiveRideModel>();
 
   static const double proximityThresholdMeters = 200.0;
-  static const double nearbyRequestRadiusMeters = 1500.0;
+  static const double nearbyRequestRadiusMeters = 15000.0;
 
   final RxBool isLoadingRequests = false.obs;
   final RxnInt acceptingRequestId = RxnInt();
@@ -40,6 +40,7 @@ class RideController extends GetxController {
   final Set<String> _alertedStages = <String>{};
 
   Timer? _rideLocationTimer;
+  Timer? _requestsPollTimer;
 
   RxBool get isSocketConnected => _socketService.isConnected;
 
@@ -53,6 +54,7 @@ class RideController extends GetxController {
   @override
   void onClose() {
     _stopActiveRideLocationBroadcast();
+    _stopRequestsPolling();
     super.onClose();
   }
 
@@ -70,9 +72,10 @@ class RideController extends GetxController {
       return;
     }
 
-    // 2. إذا كان السائق متصلاً نجلب الطلبات المفتوحة المتاحة
+    // 2. إذا كان السائق متصلاً نجلب الطلبات المفتوحة المتاحة ونفعّل المزامنة الدورية
     if (isOnline) {
       await fetchAvailableRequests(silent: true);
+      _startRequestsPolling();
     }
   }
 
@@ -81,12 +84,31 @@ class RideController extends GetxController {
     await _socketService.connect(joinOnlineOnConnect: true);
     _socketService.joinDriversOnline();
     await fetchAvailableRequests(silent: true);
+    _startRequestsPolling();
   }
 
   /// استدعاء عند تحول السائق إلى offline
   void onDriverWentOffline() {
+    _stopRequestsPolling();
     _socketService.leaveDriversOnline();
     availableRequests.clear();
+  }
+
+  void _startRequestsPolling() {
+    _stopRequestsPolling();
+    _requestsPollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+      final isOnline =
+          (_authController.currentUser.value?.availabilityStatus ?? 'offline') ==
+              'online';
+      if (isOnline && activeRide.value == null) {
+        unawaited(fetchAvailableRequests(silent: true));
+      }
+    });
+  }
+
+  void _stopRequestsPolling() {
+    _requestsPollTimer?.cancel();
+    _requestsPollTimer = null;
   }
 
   /// التحقق من وجود رحلة نشطة عبر GET /api/v1/rides/active
@@ -347,6 +369,13 @@ class RideController extends GetxController {
       final takenId = int.tryParse((data['request_id'] ?? '').toString());
       if (takenId != null) {
         availableRequests.removeWhere((r) => r.requestId == takenId);
+      }
+    };
+
+    _socketService.onRideRequestCancelled = (data) {
+      final cancelledId = int.tryParse((data['request_id'] ?? '').toString());
+      if (cancelledId != null) {
+        availableRequests.removeWhere((r) => r.requestId == cancelledId);
       }
     };
 

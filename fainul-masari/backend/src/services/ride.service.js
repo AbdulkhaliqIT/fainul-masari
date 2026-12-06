@@ -176,6 +176,18 @@ const createRideRequest = async (passengerId, payload) => {
         throw new AppError('ملف الراكب غير موجود', 404, 'PASSENGER_NOT_FOUND');
       }
 
+      // إنهاء أي طلبات معلّقة منتهية الصلاحية تلقائياً حتى لا تمنع إنشاء طلب جديد
+      await client.query(
+        `
+        UPDATE ride_requests
+        SET request_status = $1
+        WHERE passenger_id = $2
+          AND request_status = $3
+          AND expires_at <= now()
+        `,
+        [RIDE_REQUEST_STATUS.EXPIRED, numericPassengerId, RIDE_REQUEST_STATUS.PENDING]
+      );
+
       // تحديد الفئة وقاعدة التسعير النشطة
       const categoryFilter =
         payload.category_id !== undefined && payload.category_id !== null
@@ -262,9 +274,10 @@ const createRideRequest = async (passengerId, payload) => {
           dropoff_longitude,
           estimated_distance_km,
           estimated_duration_minutes,
-          estimated_fare
+          estimated_fare,
+          expires_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now() + INTERVAL '15 minutes')
         RETURNING request_id
         `,
         [
@@ -374,9 +387,13 @@ const listAvailableRideRequests = async (driverId) => {
         FROM vehicles v
         WHERE v.driver_id = $2
           AND v.status = $3
-          AND v.category_id = rq.category_id
       )
-    ORDER BY rq.requested_at DESC
+    ORDER BY
+      CASE WHEN EXISTS (
+        SELECT 1 FROM vehicles v2
+        WHERE v2.driver_id = $2 AND v2.status = $3 AND v2.category_id = rq.category_id
+      ) THEN 0 ELSE 1 END,
+      rq.requested_at DESC
     `,
     [RIDE_REQUEST_STATUS.PENDING, numericDriverId, VEHICLE_STATUS.ACTIVE]
   );
@@ -417,21 +434,23 @@ const acceptRideRequest = async (driverId, requestId, payload = {}) => {
         throw new AppError('انتهت مهلة طلب الرحلة', 422, 'RIDE_REQUEST_EXPIRED');
       }
 
-      // تحديد المركبة المفعّلة المطابقة لفئة الطلب
+      // تحديد المركبة المفعّلة (أولوية للمطابقة لنفس الفئة، وإلا أي مركبة مفعّلة للسائق)
       let vehicleId =
         payload.vehicle_id !== undefined && payload.vehicle_id !== null
           ? Number(payload.vehicle_id)
           : null;
+      let vehicleCategoryId = Number(rideRequest.category_id);
 
       if (!vehicleId) {
         const { rows: vehRows } = await client.query(
           `
-          SELECT vehicle_id
+          SELECT vehicle_id, category_id
           FROM vehicles
           WHERE driver_id = $1
             AND status = $2
-            AND category_id = $3
-          ORDER BY vehicle_id ASC
+          ORDER BY
+            CASE WHEN category_id = $3 THEN 0 ELSE 1 END,
+            vehicle_id ASC
           LIMIT 1
           `,
           [numericDriverId, VEHICLE_STATUS.ACTIVE, rideRequest.category_id]
@@ -439,12 +458,47 @@ const acceptRideRequest = async (driverId, requestId, payload = {}) => {
 
         if (vehRows.length === 0) {
           throw new AppError(
-            'لا توجد لديك مركبة مفعّلة تطابق فئة هذا الطلب',
+            'لا توجد لديك مركبة مفعّلة لقبول الطلبات حالياً',
             422,
             'NO_MATCHING_ACTIVE_VEHICLE'
           );
         }
         vehicleId = Number(vehRows[0].vehicle_id);
+        vehicleCategoryId = Number(vehRows[0].category_id);
+      } else {
+        const { rows: chosenVeh } = await client.query(
+          'SELECT category_id FROM vehicles WHERE vehicle_id = $1 AND driver_id = $2',
+          [vehicleId, numericDriverId]
+        );
+        if (chosenVeh.length > 0) {
+          vehicleCategoryId = Number(chosenVeh[0].category_id);
+        }
+      }
+
+      // إذا كانت مركبة السائق من فئة مختلفة، نحدّث فئة الطلب والتسعيرة النشطة داخل نفس المعاملة
+      // لضمان التوافق التام مع قيد fk_requests_pricing_category ومشغل trg_fn_rides_before_insert
+      if (vehicleCategoryId !== Number(rideRequest.category_id)) {
+        const { rows: prRows } = await client.query(
+          `
+          SELECT pricing_id
+          FROM pricing_rules
+          WHERE category_id = $1 AND is_active = TRUE
+          ORDER BY effective_from DESC
+          LIMIT 1
+          `,
+          [vehicleCategoryId]
+        );
+        if (prRows.length > 0) {
+          await client.query(
+            `
+            UPDATE ride_requests
+            SET category_id = $1,
+                pricing_id = $2
+            WHERE request_id = $3
+            `,
+            [vehicleCategoryId, Number(prRows[0].pricing_id), numericRequestId]
+          );
+        }
       }
 
       // الإدراج في جدول rides:
@@ -717,11 +771,51 @@ const listScheduledRideRequests = async (driverId) => {
   }));
 };
 
+/**
+ * 9. إلغاء طلب رحلة معلّق من قِبل الراكب (تطبيق قيد chk_requests_cancelled_at)
+ */
+const cancelRideRequest = async (passengerId, requestId) => {
+  const numericPassengerId = Number(passengerId);
+  const numericRequestId = Number(requestId);
+
+  const { rows } = await db.query(
+    `
+    UPDATE ride_requests
+    SET request_status = $1,
+        cancelled_at = now()
+    WHERE request_id = $2
+      AND passenger_id = $3
+      AND request_status = $4
+    RETURNING *
+    `,
+    [RIDE_REQUEST_STATUS.CANCELLED, numericRequestId, numericPassengerId, RIDE_REQUEST_STATUS.PENDING]
+  );
+
+  if (rows.length === 0) {
+    throw new AppError(
+      'طلب الرحلة غير موجود أو لم يعد في حالة الانتظار',
+      404,
+      'RIDE_REQUEST_NOT_CANCELLABLE'
+    );
+  }
+
+  const cancelled = formatRideRequestRow(rows[0]);
+  const io = getIo();
+  if (io) {
+    io.to('drivers:online').to('admin:live-map').emit('ride:request:cancelled', {
+      request_id: cancelled.request_id,
+      passenger_id: cancelled.passenger_id
+    });
+  }
+  return cancelled;
+};
+
 module.exports = {
   createRideRequest,
   listAvailableRideRequests,
   listScheduledRideRequests,
   acceptRideRequest,
+  cancelRideRequest,
   updateRideStatus,
   getActiveRideForUser,
   getRideById,

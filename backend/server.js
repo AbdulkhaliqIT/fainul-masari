@@ -12,8 +12,8 @@ const startServer = async () => {
     const server = http.createServer(app);
     initSocketServer(server);
 
-    server.listen(env.port, () => {
-      console.log(`🚀 خادم مساري (HTTP + Socket.IO) يعمل بنجاح على المنفذ: ${env.port}`);
+    server.listen(env.port, '0.0.0.0', () => {
+      console.log(`🚀 خادم مساري (HTTP + Socket.IO) يعمل بنجاح على: http://0.0.0.0:${env.port}`);
     });
 
     // آلية الإغلاق الآمن للخادم واتصالات WebSocket وتفريغ تجمع قاعدة البيانات

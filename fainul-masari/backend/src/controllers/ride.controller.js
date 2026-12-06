@@ -76,11 +76,21 @@ const listScheduledRideRequests = asyncHandler(async (req, res) => {
   });
 });
 
+const cancelRideRequest = asyncHandler(async (req, res) => {
+  const request = await rideService.cancelRideRequest(req.user.userId, req.params.id);
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'تم إلغاء طلب الرحلة بنجاح',
+    data: request
+  });
+});
+
 module.exports = {
   createRideRequest,
   listAvailableRideRequests,
   listScheduledRideRequests,
   acceptRideRequest,
+  cancelRideRequest,
   updateRideStatus,
   getActiveRide,
   getRideById,

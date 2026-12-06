@@ -10,7 +10,9 @@ const { rideRequestsRouter, ridesRouter } = require('./ride.routes');
 const {
   driverExtrasRouter,
   notificationsRouter,
-  complaintsRouter
+  complaintsRouter,
+  passengerExtrasRouter,
+  safetyExtrasRouter
 } = require('./driverExtras.routes');
 
 const router = express.Router();
@@ -63,6 +65,8 @@ router.use('/auth', authRoutes);
 router.use('/users', userRouter);
 router.use('/drivers', driverRouter);
 router.use('/drivers', driverExtrasRouter);
+router.use('/passengers', passengerExtrasRouter);
+router.use('/', safetyExtrasRouter);
 router.use('/notifications', notificationsRouter);
 router.use('/complaints', complaintsRouter);
 router.use('/ride-requests', rideRequestsRouter);

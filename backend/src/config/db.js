@@ -1,19 +1,32 @@
 const { Pool } = require('pg');
 const env = require('./env');
 
-const pool = new Pool({
-  host: env.db.host,
-  port: env.db.port,
-  database: env.db.name,
-  user: env.db.user,
-  password: env.db.password,
-  max: env.db.max,
-  idleTimeoutMillis: env.db.idleTimeoutMillis,
-  connectionTimeoutMillis: env.db.connectionTimeoutMillis,
-  statement_timeout: env.db.statementTimeoutMs,
-  application_name: env.appName,
-  options: '-c TimeZone=Asia/Aden'
-});
+const poolConfig = env.db.connectionString
+  ? {
+      connectionString: env.db.connectionString,
+      ssl: env.db.ssl ? { rejectUnauthorized: false } : false,
+      max: env.db.max,
+      idleTimeoutMillis: env.db.idleTimeoutMillis,
+      connectionTimeoutMillis: env.db.connectionTimeoutMillis,
+      statement_timeout: env.db.statementTimeoutMs,
+      application_name: env.appName
+    }
+  : {
+      host: env.db.host,
+      port: env.db.port,
+      database: env.db.name,
+      user: env.db.user,
+      password: env.db.password,
+      ssl: env.db.ssl ? { rejectUnauthorized: false } : false,
+      max: env.db.max,
+      idleTimeoutMillis: env.db.idleTimeoutMillis,
+      connectionTimeoutMillis: env.db.connectionTimeoutMillis,
+      statement_timeout: env.db.statementTimeoutMs,
+      application_name: env.appName,
+      options: '-c TimeZone=Asia/Aden'
+    };
+
+const pool = new Pool(poolConfig);
 
 // مراقبة أخطاء الاتصالات الخاملة لمنع انهيار التطبيق
 pool.on('error', (err) => {

@@ -6,6 +6,14 @@ const authRoutes = require('./auth.routes');
 const { userRouter, adminUserRouter } = require('./user.routes');
 const { driverRouter, adminDriverRouter } = require('./driver.routes');
 const { catalogPricingRouter, adminPricingRouter } = require('./pricing.routes');
+const { rideRequestsRouter, ridesRouter } = require('./ride.routes');
+const {
+  driverExtrasRouter,
+  notificationsRouter,
+  complaintsRouter,
+  passengerExtrasRouter,
+  safetyExtrasRouter
+} = require('./driverExtras.routes');
 
 const router = express.Router();
 
@@ -56,6 +64,13 @@ router.get('/health', healthHandler);
 router.use('/auth', authRoutes);
 router.use('/users', userRouter);
 router.use('/drivers', driverRouter);
+router.use('/drivers', driverExtrasRouter);
+router.use('/passengers', passengerExtrasRouter);
+router.use('/', safetyExtrasRouter);
+router.use('/notifications', notificationsRouter);
+router.use('/complaints', complaintsRouter);
+router.use('/ride-requests', rideRequestsRouter);
+router.use('/rides', ridesRouter);
 router.use('/', catalogPricingRouter);
 router.use('/admin', adminUserRouter);
 router.use('/admin', adminDriverRouter);

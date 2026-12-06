@@ -18,6 +18,7 @@ class SocketService {
 
   void Function(Map<String, dynamic> data)? onNewRideRequest;
   void Function(Map<String, dynamic> data)? onRideRequestTaken;
+  void Function(Map<String, dynamic> data)? onRideRequestCancelled;
   void Function(Map<String, dynamic> data)? onRideStatusUpdated;
   void Function(Map<String, dynamic> data)? onDriverNearPickup;
   void Function(Map<String, dynamic> data)? onDriverNearDropoff;
@@ -82,6 +83,12 @@ class SocketService {
     socket.on('ride:request:taken', (payload) {
       if (payload is Map) {
         onRideRequestTaken?.call(Map<String, dynamic>.from(payload));
+      }
+    });
+
+    socket.on('ride:request:cancelled', (payload) {
+      if (payload is Map) {
+        onRideRequestCancelled?.call(Map<String, dynamic>.from(payload));
       }
     });
 

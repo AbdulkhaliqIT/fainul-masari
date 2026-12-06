@@ -36,6 +36,10 @@ const env = Object.freeze({
   appName: process.env.APP_NAME || 'masari-backend',
   corsOrigin: parseCorsOrigin(process.env.CORS_ORIGIN),
   db: Object.freeze({
+    connectionString: process.env.DATABASE_URL || '',
+    ssl:
+      process.env.DB_SSL === 'true' ||
+      Boolean(process.env.DATABASE_URL && process.env.DB_SSL !== 'false'),
     host: process.env.DB_HOST || '127.0.0.1',
     port: parsePositiveInt(process.env.DB_PORT, 5432),
     name: process.env.DB_NAME || 'masari_db',
@@ -43,7 +47,7 @@ const env = Object.freeze({
     password: process.env.DB_PASSWORD ?? '',
     max: parsePositiveInt(process.env.DB_CONNECTION_LIMIT, 20),
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 10000,
     statementTimeoutMs: 15000
   }),
   jwt: Object.freeze({
@@ -55,8 +59,8 @@ const env = Object.freeze({
   bcryptSaltRounds: parsePositiveInt(process.env.BCRYPT_SALT_ROUNDS, 10)
 });
 
-if (!env.db.name || !env.db.user) {
-  throw new Error('إعدادات قاعدة البيانات (DB_NAME, DB_USER) مطلوبة لتشغيل الخادم');
+if (!env.db.connectionString && (!env.db.name || !env.db.user)) {
+  throw new Error('إعدادات قاعدة البيانات (DATABASE_URL أو DB_NAME/DB_USER) مطلوبة لتشغيل الخادم');
 }
 
 module.exports = env;
