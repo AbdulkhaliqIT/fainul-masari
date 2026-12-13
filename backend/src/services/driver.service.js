@@ -9,6 +9,8 @@ const {
 } = require('../constants/enums');
 const { rethrowDuplicateConstraint } = require('./auth.service');
 const { logAdminAction } = require('./audit.service');
+const { evaluateRideProximity } = require('./proximity.service');
+const { getIo } = require('../sockets');
 
 const formatVehicleRow = (row) => ({
   vehicle_id: Number(row.vehicle_id),
@@ -719,12 +721,43 @@ const updateMyLocation = async (driverId, { latitude, longitude, heading = null,
     throw new AppError('موقع أقدم أو مكرر؛ احتُفظ بآخر موقع معروف', 409, 'STALE_LOCATION');
   }
   const row = rows[0];
+
+  // فحص الاقتراب التلقائي إذا كان السائق في رحلة نشطة (accepted / arriving / in_progress)
+  let proximity = null;
+  try {
+    const { rows: activeRideRows } = await db.query(
+      `
+      SELECT
+        r.ride_id,
+        r.passenger_id,
+        r.driver_id,
+        r.ride_status,
+        rq.pickup_latitude,
+        rq.pickup_longitude,
+        rq.dropoff_latitude,
+        rq.dropoff_longitude
+      FROM rides r
+      JOIN ride_requests rq ON rq.request_id = r.request_id
+      WHERE r.driver_id = $1
+        AND r.ride_status IN ('accepted', 'arriving', 'in_progress')
+      LIMIT 1
+      `,
+      [numericDriverId]
+    );
+    if (activeRideRows.length > 0) {
+      proximity = await evaluateRideProximity(getIo(), activeRideRows[0], cleanLat, cleanLng);
+    }
+  } catch (_) {
+    proximity = null;
+  }
+
   return {
     driver_id: Number(row.driver_id),
     current_latitude: Number(row.current_latitude),
     current_longitude: Number(row.current_longitude),
     heading: row.heading !== null ? Number(row.heading) : null,
-    updated_at: row.updated_at
+    updated_at: row.updated_at,
+    proximity
   };
 };
 

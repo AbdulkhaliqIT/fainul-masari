@@ -1,0 +1,1363 @@
+const db = require('../config/db');
+const AppError = require('../utils/AppError');
+const {
+  DRIVER_APPROVAL,
+  DRIVER_AVAILABILITY,
+  VEHICLE_STATUS,
+  DOCUMENT_STATUS
+} = require('../constants/enums');
+const { rethrowDuplicateConstraint } = require('./auth.service');
+const { logAdminAction } = require('./audit.service');
+const { evaluateRideProximity } = require('./proximity.service');
+const { getIo } = require('../sockets');
+
+const formatVehicleRow = (row) => ({
+  vehicle_id: Number(row.vehicle_id),
+  driver_id: Number(row.driver_id),
+  category_id: Number(row.category_id),
+  category_code: row.category_code,
+  category_name: row.category_name,
+  plate_number: row.plate_number,
+  make: row.make,
+  model: row.model,
+  manufacture_year: Number(row.manufacture_year),
+  color: row.color,
+  capacity: Number(row.capacity),
+  status: row.status,
+  created_at: row.created_at,
+  updated_at: row.updated_at
+});
+
+const formatDocumentRow = (row) => ({
+  document_id: Number(row.document_id),
+  driver_id: Number(row.driver_id),
+  vehicle_id: row.vehicle_id !== null ? Number(row.vehicle_id) : null,
+  plate_number: row.plate_number || null,
+  document_type: row.document_type,
+  document_number: row.document_number,
+  file_url: row.file_url,
+  verification_status: row.verification_status,
+  rejection_reason: row.rejection_reason,
+  verified_by: row.verified_by !== null ? Number(row.verified_by) : null,
+  verifier_name: row.verifier_name || null,
+  verified_at: row.verified_at,
+  expiry_date: row.expiry_date,
+  created_at: row.created_at,
+  updated_at: row.updated_at
+});
+
+/**
+ * جلب الملف التفصيلي للسائق مع حسابه وموقعه اللحظي ومركباته ووثائقه
+ */
+const getDriverDetailedProfile = async (driverId, executor = db) => {
+  const numericDriverId = Number(driverId);
+
+  const { rows: driverRows } = await executor.query(
+    `
+    SELECT
+      d.user_id,
+      u.full_name,
+      u.phone,
+      u.email,
+      u.status AS account_status,
+      u.avatar_url,
+      d.license_number,
+      d.license_expiry,
+      d.approval_status,
+      d.availability_status,
+      d.rating_avg,
+      d.total_ratings,
+      d.total_completed_rides,
+      d.approved_by,
+      ap.full_name AS approved_by_name,
+      d.approved_at,
+      d.created_at,
+      d.updated_at,
+      loc.current_latitude,
+      loc.current_longitude,
+      loc.heading,
+      loc.updated_at AS location_updated_at
+    FROM drivers d
+    JOIN users u ON u.user_id = d.user_id
+    LEFT JOIN users ap ON ap.user_id = d.approved_by
+    LEFT JOIN driver_realtime_locations loc ON loc.driver_id = d.user_id
+    WHERE d.user_id = $1
+    `,
+    [numericDriverId]
+  );
+
+  if (driverRows.length === 0) {
+    throw new AppError('ملف السائق غير موجود', 404, 'DRIVER_NOT_FOUND');
+  }
+
+  const [vehiclesRes, documentsRes] = await Promise.all([
+    executor.query(
+      `
+      SELECT
+        v.vehicle_id,
+        v.driver_id,
+        v.category_id,
+        vc.category_code,
+        vc.category_name,
+        v.plate_number,
+        v.make,
+        v.model,
+        v.manufacture_year,
+        v.color,
+        v.capacity,
+        v.status,
+        v.created_at,
+        v.updated_at
+      FROM vehicles v
+      JOIN vehicle_categories vc ON vc.category_id = v.category_id
+      WHERE v.driver_id = $1
+      ORDER BY v.vehicle_id ASC
+      `,
+      [numericDriverId]
+    ),
+    executor.query(
+      `
+      SELECT
+        dd.document_id,
+        dd.driver_id,
+        dd.vehicle_id,
+        v.plate_number,
+        dd.document_type,
+        dd.document_number,
+        dd.file_url,
+        dd.verification_status,
+        dd.rejection_reason,
+        dd.verified_by,
+        vu.full_name AS verifier_name,
+        dd.verified_at,
+        dd.expiry_date,
+        dd.created_at,
+        dd.updated_at
+      FROM driver_documents dd
+      LEFT JOIN vehicles v ON v.vehicle_id = dd.vehicle_id
+      LEFT JOIN users vu ON vu.user_id = dd.verified_by
+      WHERE dd.driver_id = $1
+      ORDER BY dd.document_id ASC
+      `,
+      [numericDriverId]
+    )
+  ]);
+
+  const row = driverRows[0];
+  return {
+    user_id: Number(row.user_id),
+    full_name: row.full_name,
+    phone: row.phone,
+    email: row.email,
+    account_status: row.account_status,
+    avatar_url: row.avatar_url,
+    license_number: row.license_number,
+    license_expiry: row.license_expiry,
+    approval_status: row.approval_status,
+    availability_status: row.availability_status,
+    rating_avg: row.rating_avg !== null ? Number(row.rating_avg) : null,
+    total_ratings: Number(row.total_ratings),
+    total_completed_rides: Number(row.total_completed_rides),
+    approved_by: row.approved_by !== null ? Number(row.approved_by) : null,
+    approved_by_name: row.approved_by_name || null,
+    approved_at: row.approved_at,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    realtime_location:
+      row.current_latitude !== null && row.current_longitude !== null
+        ? {
+            current_latitude: Number(row.current_latitude),
+            current_longitude: Number(row.current_longitude),
+            heading: row.heading !== null ? Number(row.heading) : null,
+            updated_at: row.location_updated_at
+          }
+        : null,
+    vehicles: vehiclesRes.rows.map(formatVehicleRow),
+    documents: documentsRes.rows.map(formatDocumentRow)
+  };
+};
+
+const getMyDriverProfile = async (driverId) => {
+  return getDriverDetailedProfile(driverId);
+};
+
+/**
+ * تحديث بيانات رخصة القيادة للسائق الحالي
+ */
+const updateMyDriverProfile = async (driverId, payload) => {
+  const numericDriverId = Number(driverId);
+
+  try {
+    return await db.withTransaction(async (client) => {
+      const { rows } = await client.query(
+        'SELECT user_id FROM drivers WHERE user_id = $1 FOR UPDATE',
+        [numericDriverId]
+      );
+      if (rows.length === 0) {
+        throw new AppError('ملف السائق غير موجود', 404, 'DRIVER_NOT_FOUND');
+      }
+
+      const setClauses = [];
+      const params = [];
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'license_number')) {
+        params.push(payload.license_number.trim());
+        setClauses.push(`license_number = $${params.length}`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'license_expiry')) {
+        params.push(payload.license_expiry.trim());
+        setClauses.push(`license_expiry = $${params.length}`);
+      }
+
+      if (setClauses.length > 0) {
+        params.push(numericDriverId);
+        await client.query(
+          `UPDATE drivers SET ${setClauses.join(', ')} WHERE user_id = $${params.length}`,
+          params
+        );
+      }
+
+      return getDriverDetailedProfile(numericDriverId, client);
+    });
+  } catch (error) {
+    rethrowDuplicateConstraint(error);
+  }
+};
+
+/**
+ * تحديد معرّف فئة المركبة (category_id) من خلال الرقم أو الرمز
+ */
+const resolveVehicleCategoryId = async (client, { category_id: categoryId, category_code: categoryCode }) => {
+  if (categoryId !== undefined && categoryId !== null) {
+    const { rows } = await client.query(
+      'SELECT category_id, max_capacity, is_active FROM vehicle_categories WHERE category_id = $1',
+      [Number(categoryId)]
+    );
+    if (rows.length === 0 || !rows[0].is_active) {
+      throw new AppError('فئة المركبة المحددة غير موجودة أو غير مفعّلة', 404, 'CATEGORY_NOT_FOUND');
+    }
+    return rows[0];
+  }
+
+  const { rows } = await client.query(
+    'SELECT category_id, max_capacity, is_active FROM vehicle_categories WHERE category_code = $1',
+    [String(categoryCode).trim().toLowerCase()]
+  );
+  if (rows.length === 0 || !rows[0].is_active) {
+    throw new AppError('فئة المركبة المحددة غير موجودة أو غير مفعّلة', 404, 'CATEGORY_NOT_FOUND');
+  }
+  return rows[0];
+};
+
+const listMyVehicles = async (driverId) => {
+  const { rows } = await db.query(
+    `
+    SELECT
+      v.vehicle_id,
+      v.driver_id,
+      v.category_id,
+      vc.category_code,
+      vc.category_name,
+      v.plate_number,
+      v.make,
+      v.model,
+      v.manufacture_year,
+      v.color,
+      v.capacity,
+      v.status,
+      v.created_at,
+      v.updated_at
+    FROM vehicles v
+    JOIN vehicle_categories vc ON vc.category_id = v.category_id
+    WHERE v.driver_id = $1
+    ORDER BY v.vehicle_id ASC
+    `,
+    [Number(driverId)]
+  );
+  return rows.map(formatVehicleRow);
+};
+
+/**
+ * إضافة مركبة جديدة للسائق (تبدأ بالحالة inactive لحين تفعيلها من الإدارة)
+ */
+const addMyVehicle = async (driverId, payload) => {
+  const numericDriverId = Number(driverId);
+
+  try {
+    return await db.withTransaction(async (client) => {
+      const category = await resolveVehicleCategoryId(client, payload);
+      const capacity =
+        payload.capacity !== undefined && payload.capacity !== null
+          ? Number(payload.capacity)
+          : Number(category.max_capacity) || 4;
+
+      const { rows } = await client.query(
+        `
+        INSERT INTO vehicles (
+          driver_id,
+          category_id,
+          plate_number,
+          make,
+          model,
+          manufacture_year,
+          color,
+          capacity,
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING vehicle_id
+        `,
+        [
+          numericDriverId,
+          category.category_id,
+          payload.plate_number.trim(),
+          payload.make.trim(),
+          payload.model.trim(),
+          Number(payload.manufacture_year),
+          payload.color.trim(),
+          capacity,
+          VEHICLE_STATUS.INACTIVE
+        ]
+      );
+
+      const newVehicleId = rows[0].vehicle_id;
+      const { rows: fullRows } = await client.query(
+        `
+        SELECT
+          v.vehicle_id,
+          v.driver_id,
+          v.category_id,
+          vc.category_code,
+          vc.category_name,
+          v.plate_number,
+          v.make,
+          v.model,
+          v.manufacture_year,
+          v.color,
+          v.capacity,
+          v.status,
+          v.created_at,
+          v.updated_at
+        FROM vehicles v
+        JOIN vehicle_categories vc ON vc.category_id = v.category_id
+        WHERE v.vehicle_id = $1
+        `,
+        [newVehicleId]
+      );
+
+      return formatVehicleRow(fullRows[0]);
+    });
+  } catch (error) {
+    rethrowDuplicateConstraint(error);
+  }
+};
+
+/**
+ * تحديث بيانات مركبة يملكها السائق
+ */
+const updateMyVehicle = async (driverId, vehicleId, payload) => {
+  const numericDriverId = Number(driverId);
+  const numericVehicleId = Number(vehicleId);
+
+  try {
+    return await db.withTransaction(async (client) => {
+      const { rows: existing } = await client.query(
+        'SELECT vehicle_id, driver_id FROM vehicles WHERE vehicle_id = $1 FOR UPDATE',
+        [numericVehicleId]
+      );
+
+      if (existing.length === 0) {
+        throw new AppError('المركبة غير موجودة', 404, 'VEHICLE_NOT_FOUND');
+      }
+
+      if (Number(existing[0].driver_id) !== numericDriverId) {
+        throw new AppError('غير مصرح لك بتعديل مركبة لا تملكها', 403, 'FORBIDDEN_VEHICLE_OWNER');
+      }
+
+      const setClauses = [];
+      const params = [];
+
+      if (payload.category_id !== undefined || payload.category_code !== undefined) {
+        const category = await resolveVehicleCategoryId(client, payload);
+        params.push(category.category_id);
+        setClauses.push(`category_id = $${params.length}`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'plate_number')) {
+        params.push(payload.plate_number.trim());
+        setClauses.push(`plate_number = $${params.length}`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'make')) {
+        params.push(payload.make.trim());
+        setClauses.push(`make = $${params.length}`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'model')) {
+        params.push(payload.model.trim());
+        setClauses.push(`model = $${params.length}`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'manufacture_year')) {
+        params.push(Number(payload.manufacture_year));
+        setClauses.push(`manufacture_year = $${params.length}`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'color')) {
+        params.push(payload.color.trim());
+        setClauses.push(`color = $${params.length}`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(payload, 'capacity')) {
+        params.push(Number(payload.capacity));
+        setClauses.push(`capacity = $${params.length}`);
+      }
+
+      if (setClauses.length > 0) {
+        params.push(numericVehicleId);
+        await client.query(
+          `UPDATE vehicles SET ${setClauses.join(', ')} WHERE vehicle_id = $${params.length}`,
+          params
+        );
+      }
+
+      const { rows: fullRows } = await client.query(
+        `
+        SELECT
+          v.vehicle_id,
+          v.driver_id,
+          v.category_id,
+          vc.category_code,
+          vc.category_name,
+          v.plate_number,
+          v.make,
+          v.model,
+          v.manufacture_year,
+          v.color,
+          v.capacity,
+          v.status,
+          v.created_at,
+          v.updated_at
+        FROM vehicles v
+        JOIN vehicle_categories vc ON vc.category_id = v.category_id
+        WHERE v.vehicle_id = $1
+        `,
+        [numericVehicleId]
+      );
+
+      return formatVehicleRow(fullRows[0]);
+    });
+  } catch (error) {
+    rethrowDuplicateConstraint(error);
+  }
+};
+
+const listMyDocuments = async (driverId) => {
+  const { rows } = await db.query(
+    `
+    SELECT
+      dd.document_id,
+      dd.driver_id,
+      dd.vehicle_id,
+      v.plate_number,
+      dd.document_type,
+      dd.document_number,
+      dd.file_url,
+      dd.verification_status,
+      dd.rejection_reason,
+      dd.verified_by,
+      vu.full_name AS verifier_name,
+      dd.verified_at,
+      dd.expiry_date,
+      dd.created_at,
+      dd.updated_at
+    FROM driver_documents dd
+    LEFT JOIN vehicles v ON v.vehicle_id = dd.vehicle_id
+    LEFT JOIN users vu ON vu.user_id = dd.verified_by
+    WHERE dd.driver_id = $1
+    ORDER BY dd.document_id ASC
+    `,
+    [Number(driverId)]
+  );
+  return rows.map(formatDocumentRow);
+};
+
+/**
+ * رفع وثيقة جديدة للسائق أو لإحدى مركباته بحالة pending
+ */
+const uploadDriverDocument = async (driverId, payload) => {
+  const numericDriverId = Number(driverId);
+
+  return db.withTransaction(async (client) => {
+    let vehicleId = null;
+
+    if (payload.vehicle_id !== undefined && payload.vehicle_id !== null && String(payload.vehicle_id).trim() !== '') {
+      vehicleId = Number(payload.vehicle_id);
+      const { rows: vehRows } = await client.query(
+        'SELECT vehicle_id, driver_id FROM vehicles WHERE vehicle_id = $1',
+        [vehicleId]
+      );
+      if (vehRows.length === 0) {
+        throw new AppError('المركبة المرتبطة بالوثيقة غير موجودة', 404, 'VEHICLE_NOT_FOUND');
+      }
+      if (Number(vehRows[0].driver_id) !== numericDriverId) {
+        throw new AppError(
+          'لا يمكنك رفع وثيقة لمركبة لا تملكها',
+          403,
+          'FORBIDDEN_VEHICLE_OWNER'
+        );
+      }
+    }
+
+    const docNumber =
+      payload.document_number && String(payload.document_number).trim() !== ''
+        ? String(payload.document_number).trim()
+        : null;
+    const expiryDate =
+      payload.expiry_date && String(payload.expiry_date).trim() !== ''
+        ? String(payload.expiry_date).trim()
+        : null;
+
+    const { rows: inserted } = await client.query(
+      `
+      INSERT INTO driver_documents (
+        driver_id,
+        vehicle_id,
+        document_type,
+        document_number,
+        file_url,
+        verification_status,
+        expiry_date
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      RETURNING document_id
+      `,
+      [
+        numericDriverId,
+        vehicleId,
+        payload.document_type.trim(),
+        docNumber,
+        payload.file_url.trim(),
+        DOCUMENT_STATUS.PENDING,
+        expiryDate
+      ]
+    );
+
+    const { rows: fullRows } = await client.query(
+      `
+      SELECT
+        dd.document_id,
+        dd.driver_id,
+        dd.vehicle_id,
+        v.plate_number,
+        dd.document_type,
+        dd.document_number,
+        dd.file_url,
+        dd.verification_status,
+        dd.rejection_reason,
+        dd.verified_by,
+        vu.full_name AS verifier_name,
+        dd.verified_at,
+        dd.expiry_date,
+        dd.created_at,
+        dd.updated_at
+      FROM driver_documents dd
+      LEFT JOIN vehicles v ON v.vehicle_id = dd.vehicle_id
+      LEFT JOIN users vu ON vu.user_id = dd.verified_by
+      WHERE dd.document_id = $1
+      `,
+      [inserted[0].document_id]
+    );
+
+    return formatDocumentRow(fullRows[0]);
+  });
+};
+
+/**
+ * تحديث حالة توفر السائق (online / offline) مع التحقق من اعتماد الحساب ووجود مركبة نشطة وعدم وجود رحلة جارية
+ */
+const updateMyAvailability = async (driverId, { availability_status: targetAvailability }) => {
+  const numericDriverId = Number(driverId);
+  const nextStatus = targetAvailability.trim();
+
+  return db.withTransaction(async (client) => {
+    const { rows } = await client.query(
+      `
+      SELECT user_id, approval_status, availability_status
+      FROM drivers
+      WHERE user_id = $1
+      FOR UPDATE
+      `,
+      [numericDriverId]
+    );
+
+    if (rows.length === 0) {
+      throw new AppError('ملف السائق غير موجود', 404, 'DRIVER_NOT_FOUND');
+    }
+
+    const current = rows[0];
+
+    if (current.availability_status === DRIVER_AVAILABILITY.ON_TRIP) {
+      throw new AppError(
+        'لا يمكن تغيير حالة التوفر يدوياً أثناء وجود رحلة نشطة',
+        422,
+        'DRIVER_ON_ACTIVE_TRIP'
+      );
+    }
+
+    if (nextStatus === DRIVER_AVAILABILITY.ONLINE) {
+      if (current.approval_status !== DRIVER_APPROVAL.APPROVED) {
+        throw new AppError(
+          `لا يمكن التحول إلى حالة متصل قبل اعتماد حساب السائق من الإدارة (الحالة الحالية: ${current.approval_status})`,
+          422,
+          'DRIVER_NOT_APPROVED'
+        );
+      }
+
+      const { rows: vehCheck } = await client.query(
+        'SELECT EXISTS (SELECT 1 FROM vehicles WHERE driver_id = $1 AND status = $2) AS has_active_vehicle',
+        [numericDriverId, VEHICLE_STATUS.ACTIVE]
+      );
+
+      if (!vehCheck[0]?.has_active_vehicle) {
+        throw new AppError(
+          'لا يمكن التحول إلى حالة متصل بدون وجود مركبة نشطة ومفعّلة في حسابك',
+          422,
+          'NO_ACTIVE_VEHICLE'
+        );
+      }
+    }
+
+    const { rows: updated } = await client.query(
+      `
+      UPDATE drivers
+      SET availability_status = $1
+      WHERE user_id = $2
+      RETURNING user_id, approval_status, availability_status, updated_at
+      `,
+      [nextStatus, numericDriverId]
+    );
+
+    return {
+      user_id: Number(updated[0].user_id),
+      approval_status: updated[0].approval_status,
+      availability_status: updated[0].availability_status,
+      updated_at: updated[0].updated_at
+    };
+  });
+};
+
+/**
+ * تحديث الموقع اللحظي للسائق (Realtime Ping مطابق للاستعلام #8 في queries.sql)
+ */
+const updateMyLocation = async (driverId, { latitude, longitude, heading = null }) => {
+  const numericDriverId = Number(driverId);
+  const cleanLat = Number(latitude);
+  const cleanLng = Number(longitude);
+  const cleanHeading = heading !== undefined && heading !== null ? Number(heading) : null;
+
+  const { rows: driverRows } = await db.query(
+    'SELECT user_id, approval_status FROM drivers WHERE user_id = $1',
+    [numericDriverId]
+  );
+
+  if (driverRows.length === 0) {
+    throw new AppError('ملف السائق غير موجود', 404, 'DRIVER_NOT_FOUND');
+  }
+
+  if (driverRows[0].approval_status !== DRIVER_APPROVAL.APPROVED) {
+    throw new AppError(
+      'لا يمكن بث الموقع الجغرافي قبل اعتماد حساب السائق من الإدارة',
+      422,
+      'DRIVER_NOT_APPROVED'
+    );
+  }
+
+  const { rows } = await db.query(
+    `
+    INSERT INTO driver_realtime_locations (
+      driver_id,
+      current_latitude,
+      current_longitude,
+      heading,
+      updated_at
+    )
+    VALUES ($1, $2, $3, $4, now())
+    ON CONFLICT (driver_id) DO UPDATE
+    SET current_latitude  = EXCLUDED.current_latitude,
+        current_longitude = EXCLUDED.current_longitude,
+        heading           = EXCLUDED.heading,
+        updated_at        = now()
+    RETURNING driver_id, current_latitude, current_longitude, heading, updated_at
+    `,
+    [numericDriverId, cleanLat, cleanLng, cleanHeading]
+  );
+
+  const row = rows[0];
+
+  // فحص الاقتراب التلقائي إذا كان السائق في رحلة نشطة (accepted / arriving / in_progress)
+  let proximity = null;
+  try {
+    const { rows: activeRideRows } = await db.query(
+      `
+      SELECT
+        r.ride_id,
+        r.passenger_id,
+        r.driver_id,
+        r.ride_status,
+        rq.pickup_latitude,
+        rq.pickup_longitude,
+        rq.dropoff_latitude,
+        rq.dropoff_longitude
+      FROM rides r
+      JOIN ride_requests rq ON rq.request_id = r.request_id
+      WHERE r.driver_id = $1
+        AND r.ride_status IN ('accepted', 'arriving', 'in_progress')
+      LIMIT 1
+      `,
+      [numericDriverId]
+    );
+    if (activeRideRows.length > 0) {
+      proximity = await evaluateRideProximity(getIo(), activeRideRows[0], cleanLat, cleanLng);
+    }
+  } catch (_) {
+    proximity = null;
+  }
+
+  return {
+    driver_id: Number(row.driver_id),
+    current_latitude: Number(row.current_latitude),
+    current_longitude: Number(row.current_longitude),
+    heading: row.heading !== null ? Number(row.heading) : null,
+    updated_at: row.updated_at,
+    proximity
+  };
+};
+
+/**
+ * استعراض قائمة السائقين للإدارة مع الفلترة والتقسيم لصفحات
+ */
+const listDrivers = async ({
+  page = 1,
+  limit = 20,
+  approval_status: approvalStatus = null,
+  availability_status: availabilityStatus = null,
+  search = null
+} = {}) => {
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 20));
+  const offset = (safePage - 1) * safeLimit;
+
+  const conditions = [];
+  const params = [];
+
+  if (typeof approvalStatus === 'string' && approvalStatus.trim() !== '') {
+    params.push(approvalStatus.trim());
+    conditions.push(`d.approval_status = $${params.length}`);
+  }
+
+  if (typeof availabilityStatus === 'string' && availabilityStatus.trim() !== '') {
+    params.push(availabilityStatus.trim());
+    conditions.push(`d.availability_status = $${params.length}`);
+  }
+
+  if (typeof search === 'string' && search.trim() !== '') {
+    params.push(`%${search.trim()}%`);
+    conditions.push(
+      `(u.full_name ILIKE $${params.length} OR u.phone ILIKE $${params.length} OR u.email ILIKE $${params.length} OR d.license_number ILIKE $${params.length})`
+    );
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const countResult = await db.query(
+    `
+    SELECT COUNT(*)::int AS total
+    FROM drivers d
+    JOIN users u ON u.user_id = d.user_id
+    ${whereClause}
+    `,
+    params
+  );
+  const total = countResult.rows[0]?.total || 0;
+
+  const listParams = [...params, safeLimit, offset];
+  const { rows } = await db.query(
+    `
+    SELECT
+      d.user_id,
+      u.full_name,
+      u.phone,
+      u.email,
+      u.status AS account_status,
+      d.license_number,
+      d.license_expiry,
+      d.approval_status,
+      d.availability_status,
+      d.rating_avg,
+      d.total_ratings,
+      d.total_completed_rides,
+      d.approved_by,
+      d.approved_at,
+      d.created_at,
+      loc.current_latitude,
+      loc.current_longitude,
+      loc.updated_at AS location_updated_at,
+      (SELECT COUNT(*)::int FROM vehicles v WHERE v.driver_id = d.user_id) AS vehicles_count,
+      (SELECT COUNT(*)::int FROM vehicles v WHERE v.driver_id = d.user_id AND v.status = 'active') AS active_vehicles_count,
+      (SELECT COUNT(*)::int FROM driver_documents dd WHERE dd.driver_id = d.user_id) AS documents_count
+    FROM drivers d
+    JOIN users u ON u.user_id = d.user_id
+    LEFT JOIN driver_realtime_locations loc ON loc.driver_id = d.user_id
+    ${whereClause}
+    ORDER BY d.created_at DESC, d.user_id DESC
+    LIMIT $${listParams.length - 1} OFFSET $${listParams.length}
+    `,
+    listParams
+  );
+
+  const items = rows.map((row) => ({
+    user_id: Number(row.user_id),
+    full_name: row.full_name,
+    phone: row.phone,
+    email: row.email,
+    account_status: row.account_status,
+    license_number: row.license_number,
+    license_expiry: row.license_expiry,
+    approval_status: row.approval_status,
+    availability_status: row.availability_status,
+    rating_avg: row.rating_avg !== null ? Number(row.rating_avg) : null,
+    total_ratings: Number(row.total_ratings),
+    total_completed_rides: Number(row.total_completed_rides),
+    approved_by: row.approved_by !== null ? Number(row.approved_by) : null,
+    approved_at: row.approved_at,
+    created_at: row.created_at,
+    vehicles_count: row.vehicles_count,
+    active_vehicles_count: row.active_vehicles_count,
+    documents_count: row.documents_count,
+    realtime_location:
+      row.current_latitude !== null && row.current_longitude !== null
+        ? {
+            current_latitude: Number(row.current_latitude),
+            current_longitude: Number(row.current_longitude),
+            updated_at: row.location_updated_at
+          }
+        : null
+  }));
+
+  return {
+    items,
+    total,
+    page: safePage,
+    limit: safeLimit
+  };
+};
+
+const getDriverById = async (driverId) => {
+  return getDriverDetailedProfile(driverId);
+};
+
+/**
+ * اعتماد / رفض / تعليق السائق من الإدارة داخل معاملة ذرية مع إجبار التحول إلى offline عند التعليق/الرفض
+ */
+const updateDriverApprovalStatus = async (
+  adminId,
+  driverId,
+  { approval_status: approvalStatus, reason = null },
+  req = null
+) => {
+  const numericAdminId = Number(adminId);
+  const numericDriverId = Number(driverId);
+  const nextApproval = approvalStatus.trim();
+  const cleanReason = reason && String(reason).trim() !== '' ? String(reason).trim() : null;
+
+  return db.withTransaction(async (client) => {
+    const { rows } = await client.query(
+      `
+      SELECT user_id, approval_status, availability_status, approved_by, approved_at
+      FROM drivers
+      WHERE user_id = $1
+      FOR UPDATE
+      `,
+      [numericDriverId]
+    );
+
+    if (rows.length === 0) {
+      throw new AppError('ملف السائق غير موجود', 404, 'DRIVER_NOT_FOUND');
+    }
+
+    const oldRow = rows[0];
+
+    if (
+      oldRow.availability_status === DRIVER_AVAILABILITY.ON_TRIP &&
+      nextApproval !== DRIVER_APPROVAL.APPROVED
+    ) {
+      throw new AppError(
+        'لا يمكن تعليق أو رفض السائق أثناء تنفيذه لرحلة جارية حالياً',
+        422,
+        'DRIVER_ON_ACTIVE_TRIP'
+      );
+    }
+
+    let nextAvailability = oldRow.availability_status;
+
+    if (nextApproval === DRIVER_APPROVAL.APPROVED) {
+      await client.query(
+        `
+        UPDATE drivers
+        SET approval_status = $1,
+            approved_by = $2,
+            approved_at = now()
+        WHERE user_id = $3
+        `,
+        [nextApproval, numericAdminId, numericDriverId]
+      );
+    } else {
+      nextAvailability = DRIVER_AVAILABILITY.OFFLINE;
+      await client.query(
+        `
+        UPDATE drivers
+        SET approval_status = $1,
+            availability_status = $2
+        WHERE user_id = $3
+        `,
+        [nextApproval, nextAvailability, numericDriverId]
+      );
+    }
+
+    const actionTypeMap = {
+      [DRIVER_APPROVAL.APPROVED]: 'APPROVE_DRIVER',
+      [DRIVER_APPROVAL.REJECTED]: 'REJECT_DRIVER',
+      [DRIVER_APPROVAL.SUSPENDED]: 'SUSPEND_DRIVER'
+    };
+
+    await logAdminAction(
+      {
+        adminId: numericAdminId,
+        actionType: actionTypeMap[nextApproval] || 'UPDATE_DRIVER_APPROVAL',
+        targetTable: 'drivers',
+        targetId: numericDriverId,
+        oldData: {
+          approval_status: oldRow.approval_status,
+          availability_status: oldRow.availability_status
+        },
+        newData: {
+          approval_status: nextApproval,
+          availability_status: nextAvailability,
+          ...(cleanReason ? { reason: cleanReason } : {})
+        },
+        req
+      },
+      client
+    );
+
+    return getDriverDetailedProfile(numericDriverId, client);
+  });
+};
+
+/**
+ * استعراض وثائق السائقين للإدارة مع الفلترة
+ */
+const listDriverDocuments = async ({
+  page = 1,
+  limit = 20,
+  verification_status: verificationStatus = null,
+  document_type: documentType = null,
+  driver_id: driverId = null
+} = {}) => {
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 20));
+  const offset = (safePage - 1) * safeLimit;
+
+  const conditions = [];
+  const params = [];
+
+  if (typeof verificationStatus === 'string' && verificationStatus.trim() !== '') {
+    params.push(verificationStatus.trim());
+    conditions.push(`dd.verification_status = $${params.length}`);
+  }
+
+  if (typeof documentType === 'string' && documentType.trim() !== '') {
+    params.push(documentType.trim());
+    conditions.push(`dd.document_type = $${params.length}`);
+  }
+
+  if (driverId !== null && driverId !== undefined && String(driverId).trim() !== '') {
+    params.push(Number(driverId));
+    conditions.push(`dd.driver_id = $${params.length}`);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const countResult = await db.query(
+    `SELECT COUNT(*)::int AS total FROM driver_documents dd ${whereClause}`,
+    params
+  );
+  const total = countResult.rows[0]?.total || 0;
+
+  const listParams = [...params, safeLimit, offset];
+  const { rows } = await db.query(
+    `
+    SELECT
+      dd.document_id,
+      dd.driver_id,
+      du.full_name AS driver_name,
+      du.phone AS driver_phone,
+      dd.vehicle_id,
+      v.plate_number,
+      dd.document_type,
+      dd.document_number,
+      dd.file_url,
+      dd.verification_status,
+      dd.rejection_reason,
+      dd.verified_by,
+      vu.full_name AS verifier_name,
+      dd.verified_at,
+      dd.expiry_date,
+      dd.created_at,
+      dd.updated_at
+    FROM driver_documents dd
+    JOIN users du ON du.user_id = dd.driver_id
+    LEFT JOIN vehicles v ON v.vehicle_id = dd.vehicle_id
+    LEFT JOIN users vu ON vu.user_id = dd.verified_by
+    ${whereClause}
+    ORDER BY dd.created_at DESC, dd.document_id DESC
+    LIMIT $${listParams.length - 1} OFFSET $${listParams.length}
+    `,
+    listParams
+  );
+
+  const items = rows.map((row) => ({
+    ...formatDocumentRow(row),
+    driver_name: row.driver_name,
+    driver_phone: row.driver_phone
+  }));
+
+  return {
+    items,
+    total,
+    page: safePage,
+    limit: safeLimit
+  };
+};
+
+/**
+ * مراجعة وثيقة سائق (اعتماد أو رفض مع سبب الرفض) وتوثيقها في admin_audit_logs
+ */
+const reviewDriverDocument = async (
+  adminId,
+  documentId,
+  { verification_status: verificationStatus, rejection_reason: rejectionReason = null },
+  req = null
+) => {
+  const numericAdminId = Number(adminId);
+  const numericDocId = Number(documentId);
+  const nextStatus = verificationStatus.trim();
+  const cleanRejectionReason =
+    nextStatus === DOCUMENT_STATUS.REJECTED ? String(rejectionReason).trim() : null;
+
+  return db.withTransaction(async (client) => {
+    const { rows: existing } = await client.query(
+      `
+      SELECT document_id, driver_id, document_type, verification_status, rejection_reason
+      FROM driver_documents
+      WHERE document_id = $1
+      FOR UPDATE
+      `,
+      [numericDocId]
+    );
+
+    if (existing.length === 0) {
+      throw new AppError('الوثيقة المطلوبة غير موجودة', 404, 'DOCUMENT_NOT_FOUND');
+    }
+
+    const oldDoc = existing[0];
+
+    await client.query(
+      `
+      UPDATE driver_documents
+      SET verification_status = $1,
+          rejection_reason = $2,
+          verified_by = $3,
+          verified_at = now()
+      WHERE document_id = $4
+      `,
+      [nextStatus, cleanRejectionReason, numericAdminId, numericDocId]
+    );
+
+    await logAdminAction(
+      {
+        adminId: numericAdminId,
+        actionType: 'REVIEW_DRIVER_DOCUMENT',
+        targetTable: 'driver_documents',
+        targetId: numericDocId,
+        oldData: {
+          verification_status: oldDoc.verification_status,
+          rejection_reason: oldDoc.rejection_reason
+        },
+        newData: {
+          driver_id: Number(oldDoc.driver_id),
+          document_type: oldDoc.document_type,
+          verification_status: nextStatus,
+          rejection_reason: cleanRejectionReason
+        },
+        req
+      },
+      client
+    );
+
+    const { rows: fullRows } = await client.query(
+      `
+      SELECT
+        dd.document_id,
+        dd.driver_id,
+        dd.vehicle_id,
+        v.plate_number,
+        dd.document_type,
+        dd.document_number,
+        dd.file_url,
+        dd.verification_status,
+        dd.rejection_reason,
+        dd.verified_by,
+        vu.full_name AS verifier_name,
+        dd.verified_at,
+        dd.expiry_date,
+        dd.created_at,
+        dd.updated_at
+      FROM driver_documents dd
+      LEFT JOIN vehicles v ON v.vehicle_id = dd.vehicle_id
+      LEFT JOIN users vu ON vu.user_id = dd.verified_by
+      WHERE dd.document_id = $1
+      `,
+      [numericDocId]
+    );
+
+    return formatDocumentRow(fullRows[0]);
+  });
+};
+
+/**
+ * استعراض جميع المركبات للإدارة مع الفلترة
+ */
+const listAllVehicles = async ({
+  page = 1,
+  limit = 20,
+  status = null,
+  category_code: categoryCode = null,
+  driver_id: driverId = null,
+  search = null
+} = {}) => {
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 20));
+  const offset = (safePage - 1) * safeLimit;
+
+  const conditions = [];
+  const params = [];
+
+  if (typeof status === 'string' && status.trim() !== '') {
+    params.push(status.trim());
+    conditions.push(`v.status = $${params.length}`);
+  }
+
+  if (typeof categoryCode === 'string' && categoryCode.trim() !== '') {
+    params.push(categoryCode.trim().toLowerCase());
+    conditions.push(`vc.category_code = $${params.length}`);
+  }
+
+  if (driverId !== null && driverId !== undefined && String(driverId).trim() !== '') {
+    params.push(Number(driverId));
+    conditions.push(`v.driver_id = $${params.length}`);
+  }
+
+  if (typeof search === 'string' && search.trim() !== '') {
+    params.push(`%${search.trim()}%`);
+    conditions.push(
+      `(v.plate_number ILIKE $${params.length} OR v.make ILIKE $${params.length} OR v.model ILIKE $${params.length} OR du.full_name ILIKE $${params.length})`
+    );
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const countResult = await db.query(
+    `
+    SELECT COUNT(*)::int AS total
+    FROM vehicles v
+    JOIN vehicle_categories vc ON vc.category_id = v.category_id
+    JOIN users du ON du.user_id = v.driver_id
+    ${whereClause}
+    `,
+    params
+  );
+  const total = countResult.rows[0]?.total || 0;
+
+  const listParams = [...params, safeLimit, offset];
+  const { rows } = await db.query(
+    `
+    SELECT
+      v.vehicle_id,
+      v.driver_id,
+      du.full_name AS driver_name,
+      du.phone AS driver_phone,
+      v.category_id,
+      vc.category_code,
+      vc.category_name,
+      v.plate_number,
+      v.make,
+      v.model,
+      v.manufacture_year,
+      v.color,
+      v.capacity,
+      v.status,
+      v.created_at,
+      v.updated_at
+    FROM vehicles v
+    JOIN vehicle_categories vc ON vc.category_id = v.category_id
+    JOIN users du ON du.user_id = v.driver_id
+    ${whereClause}
+    ORDER BY v.vehicle_id DESC
+    LIMIT $${listParams.length - 1} OFFSET $${listParams.length}
+    `,
+    listParams
+  );
+
+  const items = rows.map((row) => ({
+    ...formatVehicleRow(row),
+    driver_name: row.driver_name,
+    driver_phone: row.driver_phone
+  }));
+
+  return {
+    items,
+    total,
+    page: safePage,
+    limit: safeLimit
+  };
+};
+
+/**
+ * تحديث حالة المركبة من الإدارة (active / inactive / under_maintenance / suspended) مع توثيقها في admin_audit_logs
+ */
+const updateVehicleStatus = async (adminId, vehicleId, { status }, req = null) => {
+  const numericAdminId = Number(adminId);
+  const numericVehicleId = Number(vehicleId);
+  const nextStatus = status.trim();
+
+  return db.withTransaction(async (client) => {
+    const { rows: existing } = await client.query(
+      'SELECT vehicle_id, driver_id, status FROM vehicles WHERE vehicle_id = $1 FOR UPDATE',
+      [numericVehicleId]
+    );
+
+    if (existing.length === 0) {
+      throw new AppError('المركبة غير موجودة', 404, 'VEHICLE_NOT_FOUND');
+    }
+
+    const oldVehicle = existing[0];
+    const ownerDriverId = Number(oldVehicle.driver_id);
+
+    if (nextStatus !== VEHICLE_STATUS.ACTIVE) {
+      const { rows: activeRideCheck } = await client.query(
+        `
+        SELECT EXISTS (
+          SELECT 1 FROM rides
+          WHERE vehicle_id = $1
+            AND ride_status IN ('accepted', 'arriving', 'in_progress')
+        ) AS in_active_ride
+        `,
+        [numericVehicleId]
+      );
+
+      if (activeRideCheck[0]?.in_active_ride) {
+        throw new AppError(
+          'لا يمكن إيقاف المركبة أثناء استخدامها في رحلة نشطة حالياً',
+          422,
+          'VEHICLE_IN_ACTIVE_RIDE'
+        );
+      }
+    }
+
+    await client.query('UPDATE vehicles SET status = $1 WHERE vehicle_id = $2', [
+      nextStatus,
+      numericVehicleId
+    ]);
+
+    // إذا لم يعد لدى السائق أي مركبة نشطة وكان في حالة online نحوله تلقائياً إلى offline
+    if (nextStatus !== VEHICLE_STATUS.ACTIVE) {
+      const { rows: remainingActive } = await client.query(
+        'SELECT EXISTS (SELECT 1 FROM vehicles WHERE driver_id = $1 AND status = $2) AS has_active',
+        [ownerDriverId, VEHICLE_STATUS.ACTIVE]
+      );
+
+      if (!remainingActive[0]?.has_active) {
+        await client.query(
+          `
+          UPDATE drivers
+          SET availability_status = $1
+          WHERE user_id = $2 AND availability_status = $3
+          `,
+          [DRIVER_AVAILABILITY.OFFLINE, ownerDriverId, DRIVER_AVAILABILITY.ONLINE]
+        );
+      }
+    }
+
+    await logAdminAction(
+      {
+        adminId: numericAdminId,
+        actionType: 'UPDATE_VEHICLE_STATUS',
+        targetTable: 'vehicles',
+        targetId: numericVehicleId,
+        oldData: { status: oldVehicle.status },
+        newData: { driver_id: ownerDriverId, status: nextStatus },
+        req
+      },
+      client
+    );
+
+    const { rows: fullRows } = await client.query(
+      `
+      SELECT
+        v.vehicle_id,
+        v.driver_id,
+        v.category_id,
+        vc.category_code,
+        vc.category_name,
+        v.plate_number,
+        v.make,
+        v.model,
+        v.manufacture_year,
+        v.color,
+        v.capacity,
+        v.status,
+        v.created_at,
+        v.updated_at
+      FROM vehicles v
+      JOIN vehicle_categories vc ON vc.category_id = v.category_id
+      WHERE v.vehicle_id = $1
+      `,
+      [numericVehicleId]
+    );
+
+    return formatVehicleRow(fullRows[0]);
+  });
+};
+
+module.exports = {
+  getMyDriverProfile,
+  updateMyDriverProfile,
+  listMyVehicles,
+  addMyVehicle,
+  updateMyVehicle,
+  listMyDocuments,
+  uploadDriverDocument,
+  updateMyAvailability,
+  updateMyLocation,
+  listDrivers,
+  getDriverById,
+  updateDriverApprovalStatus,
+  listDriverDocuments,
+  reviewDriverDocument,
+  listAllVehicles,
+  updateVehicleStatus
+};
+

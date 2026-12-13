@@ -7,6 +7,14 @@ const { userRouter, adminUserRouter } = require('./user.routes');
 const { driverRouter, adminDriverRouter } = require('./driver.routes');
 const { catalogPricingRouter, adminPricingRouter } = require('./pricing.routes');
 const { rideOperationsRouter, adminRideRouter } = require('./ride.routes');
+const { rideRequestsRouter, ridesRouter } = require('./rideMobile.routes');
+const {
+  driverExtrasRouter,
+  notificationsRouter,
+  complaintsRouter,
+  passengerExtrasRouter,
+  safetyExtrasRouter
+} = require('./driverExtras.routes');
 const { safetyRouter, adminSafetyRouter } = require('./safety.routes');
 const { systemRouter, adminSystemRouter } = require('./system.routes');
 const docsRouter = require('./docs.routes');
@@ -63,6 +71,13 @@ router.use('/', docsRouter);
 router.use('/auth', authRoutes);
 router.use('/users', userRouter);
 router.use('/drivers', driverRouter);
+router.use('/drivers', driverExtrasRouter);
+router.use('/passengers', passengerExtrasRouter);
+router.use('/', safetyExtrasRouter);
+router.use('/notifications', notificationsRouter);
+router.use('/complaints', complaintsRouter);
+router.use('/ride-requests', rideRequestsRouter);
+router.use('/rides', ridesRouter);
 router.use('/', catalogPricingRouter);
 router.use('/', rideOperationsRouter);
 router.use('/', safetyRouter);

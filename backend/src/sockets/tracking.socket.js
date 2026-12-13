@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { calculateHaversineDistanceKm, estimateDurationMinutes } = require('../utils/geo');
 const { PERMISSIONS } = require('../constants/permissions');
+const { evaluateRideProximity } = require('../services/proximity.service');
 
 const DB_SYNC_INTERVAL_MS = 5000;
 const lastDriverSyncMap = new Map();
@@ -192,6 +193,10 @@ const registerTrackingHandlers = (io, socket) => {
           error: { code: 'STALE_LOCATION', message: 'موقع أقدم أو مكرر؛ احتُفظ بآخر موقع معروف' } });
       }
 
+      // تقييم الاقتراب (< 200 متر) وبث driver_near_pickup / driver_near_dropoff وتسجيل إشعار
+      const proximity = await evaluateRideProximity(io, ride, lat, lng, effectiveSpeedKmh);
+
+      // الحفظ الذكي في PostgreSQL (Throttled DB Sync كل 5 ثوانٍ أو عند أول نقطة)
       const now = Date.now();
       const syncKey = `${socket.user.userId}:${ride.ride_id}`;
       const lastSync = lastDriverSyncMap.get(syncKey);
@@ -215,6 +220,8 @@ const registerTrackingHandlers = (io, socket) => {
         speed_kmh: speed,
         ride_status: ride.ride_status,
         remaining_distance_km: remainingDistanceKm,
+        remaining_distance_meters: proximity ? proximity.distance_meters : Math.round(remainingDistanceKm * 1000),
+        is_near_target: proximity ? proximity.is_near : false,
         eta_minutes: etaMinutes,
         short_line: shortLine,
         db_synced: shouldSyncDb,

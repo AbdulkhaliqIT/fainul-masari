@@ -4,6 +4,7 @@ const env = require('../config/env');
 const { verifyAccessToken } = require('../utils/jwt');
 const { ACCOUNT_STATUS } = require('../constants/enums');
 const { registerTrackingHandlers } = require('./tracking.socket');
+const { registerRideHandlers } = require('./ride.socket');
 
 let ioInstance = null;
 
@@ -112,6 +113,7 @@ const initSocketServer = (httpServer) => {
   });
 
   io.on('connection', (socket) => {
+    registerRideHandlers(io, socket);
     registerTrackingHandlers(io, socket);
   });
 
