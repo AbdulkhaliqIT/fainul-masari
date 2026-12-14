@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
 import '../../home/widgets/ibb_interactive_map.dart';
@@ -62,11 +63,16 @@ class PassengerActiveRideScreen extends StatelessWidget {
           final dropoffLng =
               ride?.dropoffLongitude ?? pending!.dropoffLongitude;
 
-          final hudText = rideCtrl.liveRemainingDistanceKm.value != null
-              ? 'المتبقي: ${rideCtrl.liveRemainingDistanceKm.value!.toStringAsFixed(2)} كم • الوصول: ${rideCtrl.liveEtaMinutes.value ?? 1} دقيقة'
+          final distText = rideCtrl.formattedLiveDistanceArabic;
+          final etaText = rideCtrl.formattedLiveEtaArabic;
+          final arrivedBanner = rideCtrl.isDriverArrivedNearby.value ||
+              ride?.rideStatus == 'arriving';
+
+          final hudText = (distText.isNotEmpty && etaText.isNotEmpty)
+              ? '$distText • $etaText'
               : isWaiting
                   ? 'جارٍ البحث عن أقرب سائق في إب...'
-                  : 'تتبع موقع السائق لحظياً عبر Socket.IO';
+                  : 'بانتظار الإحداثية الحية من جهاز السائق...';
 
           return ListView(
             padding: const EdgeInsets.all(16),
@@ -127,7 +133,37 @@ class PassengerActiveRideScreen extends StatelessWidget {
               ),
               const SizedBox(height: 14),
 
-              // الخريطة الحية مع موقع السائق المتحرك لحظياً
+              // تنبيه وصول السائق عند نقطة الالتقاء (< 50 متر أو حالة arriving)
+              if (arrivedBanner) ...[
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFD1FAE5),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0xFF059669), width: 1.5),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.notifications_active_rounded,
+                          color: Color(0xFF047857), size: 26),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'السائق وصل إلى نقطتك الآن! يرجى التوجه نحو المركبة.',
+                          style: TextStyle(
+                            color: Color(0xFF065F46),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // الخريطة الحية مع موقع السائق المتحرك بسلاسة والمسار الديناميكي
               IbbInteractiveMap(
                 centerLatitude: rideCtrl.liveDriverLat.value ?? pickupLat,
                 centerLongitude: rideCtrl.liveDriverLng.value ?? pickupLng,
@@ -138,6 +174,14 @@ class PassengerActiveRideScreen extends StatelessWidget {
                 driverLatitude: rideCtrl.liveDriverLat.value,
                 driverLongitude: rideCtrl.liveDriverLng.value,
                 driverHeading: rideCtrl.liveDriverHeading.value,
+                activeRideStatus: ride?.rideStatus,
+                topPlaceLabel: (distText.isNotEmpty && etaText.isNotEmpty)
+                    ? '$distText • $etaText'
+                    : null,
+                topLabelColor: arrivedBanner
+                    ? const Color(0xFF059669)
+                    : const Color(0xFF0284C7),
+                topLabelIcon: Icons.directions_car_filled_rounded,
                 bottomHudText: hudText,
               ),
               const SizedBox(height: 14),
@@ -212,10 +256,34 @@ class PassengerActiveRideScreen extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Text(
-                        ride.vehicleSummary,
-                        style: const TextStyle(
-                            fontSize: 13, color: Color(0xFF475569)),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              ride.vehicleSummary,
+                              style: const TextStyle(
+                                  fontSize: 13, color: Color(0xFF475569)),
+                            ),
+                          ),
+                          if (ride.driverPhone.isNotEmpty)
+                            FilledButton.tonalIcon(
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: ride.driverPhone),
+                                );
+                                Get.snackbar(
+                                  'التواصل مع السائق',
+                                  'تم نسخ رقم الكابتن: ${ride.driverPhone}',
+                                  snackPosition: SnackPosition.TOP,
+                                  backgroundColor: const Color(0xFF0F766E),
+                                  colorText: Colors.white,
+                                  margin: const EdgeInsets.all(14),
+                                );
+                              },
+                              icon: const Icon(Icons.phone_rounded, size: 16),
+                              label: const Text('اتصال / نسخ الرقم'),
+                            ),
+                        ],
                       ),
                     ],
                   ),

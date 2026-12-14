@@ -369,7 +369,7 @@ class ActiveRideScreen extends StatelessWidget {
           subtext: 'عند وصولك لنقطة الانطلاق اضغط على الزر أدناه لإشعار الراكب.',
           gradient: [Color(0xFF0F766E), Color(0xFF115E59)],
           nextStatus: 'arriving',
-          actionLabel: 'وصلت لموقع الراكب',
+          actionLabel: 'وصلت لموقع العميل',
           actionIcon: Icons.where_to_vote_rounded,
           actionColor: Color(0xFF0F766E),
         );

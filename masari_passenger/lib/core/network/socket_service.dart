@@ -15,12 +15,14 @@ class SocketService {
 
   io.Socket? _socket;
   final RxBool isConnected = false.obs;
+  int? _activeRideRoomId;
 
   void Function(Map<String, dynamic> data)? onRideAccepted;
   void Function(Map<String, dynamic> data)? onRideStatusUpdated;
   void Function(Map<String, dynamic> data)? onDriverLocationUpdate;
   void Function(Map<String, dynamic> data)? onDriverNearPickup;
   void Function(Map<String, dynamic> data)? onDriverNearDropoff;
+  void Function(Map<String, dynamic> data)? onDriverArrivedNearby;
 
   Future<void> connect() async {
     final prefs = await SharedPreferences.getInstance();
@@ -49,6 +51,9 @@ class SocketService {
     socket.onConnect((_) {
       isConnected.value = true;
       debugPrint('Passenger SocketService: connected (${socket.id})');
+      if (_activeRideRoomId != null) {
+        socket.emit('ride:join', {'ride_id': _activeRideRoomId});
+      }
     });
 
     socket.onDisconnect((_) {
@@ -73,9 +78,21 @@ class SocketService {
       }
     });
 
+    socket.on('driver_location_changed', (payload) {
+      if (payload is Map) {
+        onDriverLocationUpdate?.call(Map<String, dynamic>.from(payload));
+      }
+    });
+
     socket.on('ride:location:update', (payload) {
       if (payload is Map) {
         onDriverLocationUpdate?.call(Map<String, dynamic>.from(payload));
+      }
+    });
+
+    socket.on('driver_arrived_nearby', (payload) {
+      if (payload is Map) {
+        onDriverArrivedNearby?.call(Map<String, dynamic>.from(payload));
       }
     });
 
@@ -104,9 +121,14 @@ class SocketService {
     isConnected.value = false;
   }
 
-  /// الانضمام لغرفة الرحلة (`ride:<rideId>`) لاستلام موقع السائق لحظياً
+  /// الانضمام لغرفة الرحلة (`ride_<rideId>`) لاستلام موقع السائق لحظياً
   void joinRideRoom(int rideId) {
+    _activeRideRoomId = rideId;
     _socket?.emit('ride:join', {'ride_id': rideId});
+  }
+
+  void clearActiveRideRoom() {
+    _activeRideRoomId = null;
   }
 
   /// بث موقع الراكب اللحظي للسائق قبل الانطلاق لتسهيل الوصول لنقطة الالتقاء

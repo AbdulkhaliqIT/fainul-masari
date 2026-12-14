@@ -75,11 +75,7 @@ class _StartupGateScreenState extends State<_StartupGateScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.local_taxi_rounded,
-              size: 64,
-              color: Colors.white,
-            ),
+            Icon(Icons.local_taxi_rounded, size: 64, color: Colors.white),
             SizedBox(height: 14),
             Text(
               'مساري — العميل',

@@ -231,7 +231,7 @@ class RideController extends GetxController {
     }
   }
 
-  /// بث فوري لموقع السائق الحالي عبر Socket.IO أثناء الرحلة النشطة + حساب الاقتراب الحي
+  /// بث فوري لموقع السائق الحالي عبر Socket.IO (مع احتياطي HTTP) أثناء الرحلة النشطة
   void emitActiveRideLocationNow() {
     final ride = activeRide.value;
     if (ride == null || !ride.isActive) return;
@@ -239,23 +239,36 @@ class RideController extends GetxController {
     double lat = DriverHomeController.defaultIbbLat;
     double lng = DriverHomeController.defaultIbbLng;
     double heading = 0.0;
+    double speedKmh = 0.0;
 
     if (Get.isRegistered<DriverHomeController>()) {
       final homeCtrl = Get.find<DriverHomeController>();
       lat = homeCtrl.currentLat.value;
       lng = homeCtrl.currentLng.value;
       heading = homeCtrl.currentHeading.value;
+      speedKmh = homeCtrl.currentSpeedKmh.value;
     }
 
     recalculateActiveRideProximity(lat, lng);
 
-    _socketService.sendDriverLocation(
+    final sent = _socketService.sendDriverLocation(
       rideId: ride.rideId,
       latitude: lat,
       longitude: lng,
       heading: heading,
-      speedKmh: 35,
+      speedKmh: speedKmh,
     );
+    if (!sent) {
+      // احتياطي HTTP عند انقطاع Socket مؤقتاً
+      unawaited(
+        _dioClient
+            .put(
+              ApiEndpoints.driverLocation,
+              data: {'latitude': lat, 'longitude': lng, 'heading': heading},
+            )
+            .then<void>((_) {}, onError: (_) {}),
+      );
+    }
     rideLocationBroadcastCount.value += 1;
   }
 
@@ -430,7 +443,8 @@ class RideController extends GetxController {
     _stopActiveRideLocationBroadcast();
     rideLocationBroadcastCount.value = 0;
     emitActiveRideLocationNow();
-    _rideLocationTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    // بث دوري حقيقي كل 3 ثوانٍ بالإضافة للبث الفوري عند حركة GPS كل 5 أمتار
+    _rideLocationTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (activeRide.value != null && activeRide.value!.isActive) {
         emitActiveRideLocationNow();
       } else {

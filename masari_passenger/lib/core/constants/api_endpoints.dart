@@ -25,9 +25,11 @@ class ApiEndpoints {
       '/passengers/me/rewards/$rewardId/redeem';
   static const String passengerRatings = '/passengers/me/ratings';
 
-  // الكتالوج، المعالم المرجعية، التسعير المسبق، والسائقين المتصلين
+  // الكتالوج، المعالم المرجعية، التسعير المسبق، الخرائط (Geo)، والسائقين المتصلين
   static const String vehicleCategories = '/vehicle-categories';
   static const String locations = '/locations';
+  static const String geoReverse = '/geo/reverse';
+  static const String geoSearch = '/geo/search';
   static const String estimateFare = '/pricing/estimate';
   static const String onlineDriversLocations = '/drivers/online-locations';
 

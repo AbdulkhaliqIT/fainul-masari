@@ -8,6 +8,7 @@ import 'package:get/get.dart';
 
 import '../../core/constants/api_endpoints.dart';
 import '../../core/network/dio_client.dart';
+import '../../core/network/socket_service.dart';
 import '../auth/auth_controller.dart';
 import '../rides/ride_controller.dart';
 import '../vehicles/screens/vehicles_screen.dart';
@@ -20,6 +21,7 @@ class DriverHomeController extends GetxController {
   static const double defaultIbbLng = 44.1833;
 
   final DioClient _dioClient = DioClient();
+  final SocketService _socketService = SocketService();
   final AuthController _authController = Get.find<AuthController>();
 
   final RxBool isTogglingAvailability = false.obs;
@@ -28,6 +30,7 @@ class DriverHomeController extends GetxController {
   final RxDouble currentLat = defaultIbbLat.obs;
   final RxDouble currentLng = defaultIbbLng.obs;
   final RxDouble currentHeading = 0.0.obs;
+  final RxDouble currentSpeedKmh = 0.0.obs;
 
   final Rxn<DateTime> lastLocationSyncedAt = Rxn<DateTime>();
   final RxInt locationSyncCount = 0.obs;
@@ -47,8 +50,8 @@ class DriverHomeController extends GetxController {
   void onInit() {
     super.onInit();
     unawaited(fetchOnlineDriversLocations());
-    // إذا كان السائق متصلاً مسبقاً نبدأ البث الدوري وتتبع الـ GPS التلقائي
-    if (isOnline) {
+    // إذا كان السائق متصلاً أو في رحلة نشطة نبدأ البث الدوري وتتبع الـ GPS التلقائي
+    if (isOnline || isOnTrip) {
       _startPeriodicLocationBroadcast();
       unawaited(_startLiveGpsStream());
     }
@@ -138,7 +141,7 @@ class DriverHomeController extends GetxController {
     }
   }
 
-  /// إرسال الموقع اللحظي إلى PUT /api/v1/drivers/me/location
+  /// إرسال الموقع اللحظي عبر Socket.IO مباشرة مع احتياطي HTTP (PUT /api/v1/drivers/me/location)
   Future<void> sendLocationNow({
     bool manual = true,
     bool tryGps = false,
@@ -152,22 +155,40 @@ class DriverHomeController extends GetxController {
       }
 
       // ضمان أن heading ضمن النطاق [0, 360) المطابق لـ driver.validator.js
-      final normalizedHeading =
-          double.parse(((currentHeading.value % 360) + 360).remainder(360).toStringAsFixed(1));
-
-      await _dioClient.put(
-        ApiEndpoints.driverLocation,
-        data: {
-          'latitude': currentLat.value,
-          'longitude': currentLng.value,
-          'heading': normalizedHeading,
-        },
+      final normalizedHeading = double.parse(
+        ((currentHeading.value % 360) + 360).remainder(360).toStringAsFixed(1),
       );
+
+      final activeRideId = Get.isRegistered<RideController>()
+          ? Get.find<RideController>().activeRide.value?.rideId
+          : null;
+
+      // 1. البث المباشر عبر Socket.IO أولاً لتفادي أخطاء/تأخير HTTP
+      final sentViaSocket = _socketService.sendDriverLocation(
+        rideId: activeRideId,
+        latitude: currentLat.value,
+        longitude: currentLng.value,
+        heading: normalizedHeading,
+        speedKmh: currentSpeedKmh.value,
+      );
+
+      // 2. احتياطي HTTP عند انقطاع Socket أو عند الإرسال اليدوي
+      if (!sentViaSocket || manual) {
+        await _dioClient.put(
+          ApiEndpoints.driverLocation,
+          data: {
+            'latitude': currentLat.value,
+            'longitude': currentLng.value,
+            'heading': normalizedHeading,
+          },
+        );
+      }
 
       lastLocationSyncedAt.value = DateTime.now();
       locationSyncCount.value += 1;
-      locationStatusText.value =
-          'تمت المزامنة مع السيرفر (${_formatTime(lastLocationSyncedAt.value!)})';
+      locationStatusText.value = sentViaSocket
+          ? 'بث حي عبر Socket.IO (${_formatTime(lastLocationSyncedAt.value!)})'
+          : 'تمت المزامنة مع السيرفر (${_formatTime(lastLocationSyncedAt.value!)})';
 
       if (manual) {
         _showSuccessSnackbar(
@@ -178,7 +199,7 @@ class DriverHomeController extends GetxController {
       if (manual) {
         _showErrorSnackbar(DioClient.extractErrorMessage(error));
       } else {
-        locationStatusText.value = 'تعذر البث التلقائي — ستُعاد المحاولة بعد 10 ثوانٍ';
+        locationStatusText.value = 'جارٍ إعادة مزامنة الموقع تلقائياً...';
       }
     } finally {
       isUpdatingLocation.value = false;
@@ -286,7 +307,11 @@ class DriverHomeController extends GetxController {
 
         currentLat.value = newLat;
         currentLng.value = newLng;
-        locationStatusText.value = 'تتبع GPS تلقائي نشط';
+        if (pos.speed.isFinite && pos.speed >= 0) {
+          currentSpeedKmh.value =
+              double.parse((pos.speed * 3.6).toStringAsFixed(1));
+        }
+        locationStatusText.value = 'تتبع GPS حي نشط';
 
         if (Get.isRegistered<RideController>()) {
           final rideCtrl = Get.find<RideController>();

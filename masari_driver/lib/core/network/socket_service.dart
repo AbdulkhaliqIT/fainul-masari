@@ -134,26 +134,33 @@ class SocketService {
     _socket?.emit('driver:availability:leave', const <String, dynamic>{});
   }
 
-  /// الانضمام لغرفة رحلة محددة (`ride:<rideId>`)
+  /// الانضمام لغرفة رحلة محددة (`ride_<rideId>`)
   void joinRideRoom(int rideId) {
     _socket?.emit('ride:join', {'ride_id': rideId});
   }
 
-  /// بث موقع السائق اللحظي أثناء الرحلة النشطة
-  void sendDriverLocation({
-    required int rideId,
+  /// بث موقع السائق اللحظي عبر Socket.IO (`driver:location_update`) — يدعم وجود أو غياب rideId
+  bool sendDriverLocation({
+    int? rideId,
     required double latitude,
     required double longitude,
     required double heading,
-    double speedKmh = 35,
+    double speedKmh = 0,
   }) {
-    if (_socket == null || !_socket!.connected) return;
-    _socket!.emit('driver:location:send', {
-      'ride_id': rideId,
+    if (_socket == null || !_socket!.connected) return false;
+    final payload = <String, dynamic>{
+      'lat': latitude,
+      'lng': longitude,
       'latitude': latitude,
       'longitude': longitude,
       'heading': heading,
+      'speed': speedKmh,
       'speed_kmh': speedKmh,
-    });
+    };
+    if (rideId != null && rideId > 0) {
+      payload['ride_id'] = rideId;
+    }
+    _socket!.emit('driver:location_update', payload);
+    return true;
   }
 }

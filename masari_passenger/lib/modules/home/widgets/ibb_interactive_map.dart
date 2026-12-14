@@ -22,12 +22,19 @@ class IbbInteractiveMap extends StatefulWidget {
   final double? driverLatitude;
   final double? driverLongitude;
   final double driverHeading;
+  final String? activeRideStatus;
   final List<OnlineDriverPin> onlineDrivers;
   final String? topPlaceLabel;
   final Color? topLabelColor;
   final IconData? topLabelIcon;
   final String? bottomHudText;
+  final bool isFullScreen;
+  final int cameraMoveTrigger;
+  final bool showCenterPinSelector;
+  final VoidCallback? onTapTopLabel;
   final void Function(double lat, double lng)? onTapMap;
+  final void Function(double lat, double lng)? onPickupDragged;
+  final void Function(double lat, double lng)? onDropoffDragged;
   final VoidCallback? onRecenter;
 
   const IbbInteractiveMap({
@@ -41,12 +48,19 @@ class IbbInteractiveMap extends StatefulWidget {
     this.driverLatitude,
     this.driverLongitude,
     this.driverHeading = 0.0,
+    this.activeRideStatus,
     this.onlineDrivers = const [],
     this.topPlaceLabel,
     this.topLabelColor,
     this.topLabelIcon,
     this.bottomHudText,
+    this.isFullScreen = false,
+    this.cameraMoveTrigger = 0,
+    this.showCenterPinSelector = false,
+    this.onTapTopLabel,
     this.onTapMap,
+    this.onPickupDragged,
+    this.onDropoffDragged,
     this.onRecenter,
   });
 
@@ -54,13 +68,123 @@ class IbbInteractiveMap extends StatefulWidget {
   State<IbbInteractiveMap> createState() => _IbbInteractiveMapState();
 }
 
-class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
+class _IbbInteractiveMapState extends State<IbbInteractiveMap>
+    with SingleTickerProviderStateMixin {
   final MapController _mapController = MapController();
 
   _MapTileStyle _tileStyle = _MapTileStyle.googleHybridAr;
   _MapThemeMode _themeMode = _MapThemeMode.auto;
   double _currentZoom = 15.8;
+  double _mapRotation = 0.0;
   bool _mapReady = false;
+  bool _hasPanned = false;
+  LatLng? _draggingPickup;
+  LatLng? _draggingDropoff;
+
+  LatLng _offsetLatLngByScreenDelta(LatLng current, Offset delta) {
+    final cam = _mapController.camera;
+    final pt = cam.latLngToScreenOffset(current);
+    return cam.screenOffsetToLatLng(pt + delta);
+  }
+
+  // تحريك سلس لأيقونة سيارة السائق دون قفز مفاجئ (آمن مع Hot Reload)
+  AnimationController? _carAnimCtrl;
+  double? _fromDriverLat;
+  double? _fromDriverLng;
+  double _fromDriverHeading = 0.0;
+  double? _toDriverLat;
+  double? _toDriverLng;
+  double _toDriverHeading = 0.0;
+
+  AnimationController _ensureAnimCtrl() {
+    return _carAnimCtrl ??=
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 700),
+        )..addListener(() {
+          if (mounted) setState(() {});
+        });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureAnimCtrl();
+
+    _fromDriverLat = widget.driverLatitude;
+    _fromDriverLng = widget.driverLongitude;
+    _toDriverLat = widget.driverLatitude;
+    _toDriverLng = widget.driverLongitude;
+    _fromDriverHeading = widget.driverHeading;
+    _toDriverHeading = widget.driverHeading;
+  }
+
+  @override
+  void didUpdateWidget(covariant IbbInteractiveMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.cameraMoveTrigger != oldWidget.cameraMoveTrigger && _mapReady) {
+      _currentZoom = 15.5;
+      _hasPanned = false;
+      _mapController.move(
+        LatLng(widget.centerLatitude, widget.centerLongitude),
+        _currentZoom,
+      );
+    }
+    final ctrl = _ensureAnimCtrl();
+    final newLat = widget.driverLatitude;
+    final newLng = widget.driverLongitude;
+    if (newLat != null && newLng != null) {
+      if (_toDriverLat == null || _toDriverLng == null) {
+        _fromDriverLat = newLat;
+        _fromDriverLng = newLng;
+        _toDriverLat = newLat;
+        _toDriverLng = newLng;
+        _fromDriverHeading = widget.driverHeading;
+        _toDriverHeading = widget.driverHeading;
+      } else if ((newLat - _toDriverLat!).abs() > 0.000001 ||
+          (newLng - _toDriverLng!).abs() > 0.000001 ||
+          (widget.driverHeading - _toDriverHeading).abs() > 1.0) {
+        final t = Curves.easeInOut.transform(ctrl.value);
+        _fromDriverLat = _lerp(
+          _fromDriverLat ?? _toDriverLat!,
+          _toDriverLat!,
+          t,
+        );
+        _fromDriverLng = _lerp(
+          _fromDriverLng ?? _toDriverLng!,
+          _toDriverLng!,
+          t,
+        );
+        _fromDriverHeading = _lerpAngle(
+          _fromDriverHeading,
+          _toDriverHeading,
+          t,
+        );
+        _toDriverLat = newLat;
+        _toDriverLng = newLng;
+        _toDriverHeading = widget.driverHeading;
+        ctrl.forward(from: 0.0);
+      }
+    } else {
+      _fromDriverLat = null;
+      _fromDriverLng = null;
+      _toDriverLat = null;
+      _toDriverLng = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _carAnimCtrl?.dispose();
+    super.dispose();
+  }
+
+  double _lerp(double a, double b, double t) => a + (b - a) * t;
+
+  double _lerpAngle(double a, double b, double t) {
+    var diff = ((b - a + 540) % 360) - 180;
+    return (a + diff * t + 360) % 360;
+  }
 
   bool get _isNightActive {
     if (_themeMode == _MapThemeMode.night) return true;
@@ -70,17 +194,49 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
   }
 
   static const ColorFilter _satelliteNightFilter = ColorFilter.matrix(<double>[
-    0.58, 0, 0, 0, -18,
-    0, 0.62, 0, 0, -12,
-    0, 0, 0.78, 0, 12,
-    0, 0, 0, 1, 0,
+    0.58,
+    0,
+    0,
+    0,
+    -18,
+    0,
+    0.62,
+    0,
+    0,
+    -12,
+    0,
+    0,
+    0.78,
+    0,
+    12,
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
 
   static const ColorFilter _streetsNightFilter = ColorFilter.matrix(<double>[
-    -0.85, 0, 0, 0, 230,
-    0, -0.82, 0, 0, 232,
-    0, 0, -0.75, 0, 240,
-    0, 0, 0, 1, 0,
+    -0.85,
+    0,
+    0,
+    0,
+    230,
+    0,
+    -0.82,
+    0,
+    0,
+    232,
+    0,
+    0,
+    -0.75,
+    0,
+    240,
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
 
   String get _tileUrl => _tileStyle == _MapTileStyle.googleHybridAr
@@ -97,10 +253,13 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
   }
 
   void _recenter() {
-    _currentZoom = 16.0;
+    _currentZoom = 15.5;
     if (_mapReady) {
       _mapController.move(
-        LatLng(widget.centerLatitude, widget.centerLongitude),
+        LatLng(
+          widget.pickupLatitude ?? widget.centerLatitude,
+          widget.pickupLongitude ?? widget.centerLongitude,
+        ),
         _currentZoom,
       );
     }
@@ -108,43 +267,137 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
     setState(() {});
   }
 
+  void _resetNorthCompass() {
+    if (_mapReady) {
+      _mapController.rotate(0.0);
+    }
+    setState(() => _mapRotation = 0.0);
+  }
+
+  void _fitRouteBoundsIfPossible() {
+    if (!_mapReady) return;
+    final pts = <LatLng>[];
+    if (widget.pickupLatitude != null && widget.pickupLongitude != null) {
+      pts.add(LatLng(widget.pickupLatitude!, widget.pickupLongitude!));
+    }
+    if (widget.dropoffLatitude != null && widget.dropoffLongitude != null) {
+      pts.add(LatLng(widget.dropoffLatitude!, widget.dropoffLongitude!));
+    }
+    if (widget.driverLatitude != null && widget.driverLongitude != null) {
+      pts.add(LatLng(widget.driverLatitude!, widget.driverLongitude!));
+    }
+    if (pts.length >= 2) {
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: LatLngBounds.fromPoints(pts),
+          padding: const EdgeInsets.all(64),
+          maxZoom: 17.5,
+        ),
+      );
+    }
+  }
+
+  void _openFullScreenMap() {
+    if (widget.isFullScreen) {
+      Navigator.of(context).pop();
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          backgroundColor: const Color(0xFF0F172A),
+          body: SafeArea(
+            child: IbbInteractiveMap(
+              centerLatitude: widget.centerLatitude,
+              centerLongitude: widget.centerLongitude,
+              pickupLatitude: widget.pickupLatitude,
+              pickupLongitude: widget.pickupLongitude,
+              dropoffLatitude: widget.dropoffLatitude,
+              dropoffLongitude: widget.dropoffLongitude,
+              driverLatitude: widget.driverLatitude,
+              driverLongitude: widget.driverLongitude,
+              driverHeading: widget.driverHeading,
+              activeRideStatus: widget.activeRideStatus,
+              onlineDrivers: widget.onlineDrivers,
+              topPlaceLabel: widget.topPlaceLabel,
+              topLabelColor: widget.topLabelColor,
+              topLabelIcon: widget.topLabelIcon,
+              bottomHudText: widget.bottomHudText,
+              isFullScreen: true,
+              onTapMap: widget.onTapMap,
+              onRecenter: widget.onRecenter,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final center = LatLng(widget.centerLatitude, widget.centerLongitude);
     final pickup =
-        (widget.pickupLatitude != null && widget.pickupLongitude != null)
+        _draggingPickup ??
+        ((widget.pickupLatitude != null && widget.pickupLongitude != null)
             ? LatLng(widget.pickupLatitude!, widget.pickupLongitude!)
-            : null;
+            : null);
     final dropoff =
-        (widget.dropoffLatitude != null && widget.dropoffLongitude != null)
+        _draggingDropoff ??
+        ((widget.dropoffLatitude != null && widget.dropoffLongitude != null)
             ? LatLng(widget.dropoffLatitude!, widget.dropoffLongitude!)
-            : null;
-    final driver =
-        (widget.driverLatitude != null && widget.driverLongitude != null)
-            ? LatLng(widget.driverLatitude!, widget.driverLongitude!)
-            : null;
+            : null);
+    final animT = Curves.easeInOut.transform(_carAnimCtrl?.value ?? 1.0);
+    final driver = (_toDriverLat != null && _toDriverLng != null)
+        ? LatLng(
+            _lerp(_fromDriverLat ?? _toDriverLat!, _toDriverLat!, animT),
+            _lerp(_fromDriverLng ?? _toDriverLng!, _toDriverLng!, animT),
+          )
+        : null;
+    final animatedHeading = _lerpAngle(
+      _fromDriverHeading,
+      _toDriverHeading,
+      animT,
+    );
 
     final polylines = <Polyline>[];
-    if (pickup != null && dropoff != null) {
+    final isInProgress = widget.activeRideStatus == 'in_progress';
+    if (driver != null && isInProgress && dropoff != null) {
+      // أثناء الرحلة: خط المسار الحي من موقع السائق الحالي إلى الوجهة
       polylines.add(
         Polyline(
-          points: [pickup, dropoff],
-          strokeWidth: 4.5,
+          points: [driver, dropoff],
+          strokeWidth: 5.0,
           color: const Color(0xFF0F766E),
           borderStrokeWidth: 2,
           borderColor: Colors.white,
         ),
       );
-    }
-    if (driver != null && pickup != null) {
-      polylines.add(
-        Polyline(
-          points: [driver, pickup],
-          strokeWidth: 4.0,
-          color: const Color(0xFF38BDF8),
-          pattern: const StrokePattern.dotted(),
-        ),
-      );
+    } else {
+      if (pickup != null && dropoff != null) {
+        polylines.add(
+          Polyline(
+            points: [pickup, dropoff],
+            strokeWidth: 4.0,
+            color: driver != null
+                ? const Color(0xFF94A3B8)
+                : const Color(0xFF0F766E),
+            borderStrokeWidth: 1.5,
+            borderColor: Colors.white,
+          ),
+        );
+      }
+      if (driver != null && pickup != null) {
+        // قبل الانطلاق: خط المسار الحي من موقع السائق الحالي إلى نقطة التقاء العميل
+        polylines.add(
+          Polyline(
+            points: [driver, pickup],
+            strokeWidth: 5.0,
+            color: const Color(0xFF0284C7),
+            borderStrokeWidth: 2,
+            borderColor: Colors.white,
+          ),
+        );
+      }
     }
 
     final markers = <Marker>[
@@ -173,10 +426,37 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
           width: 110,
           height: 56,
           alignment: Alignment.topCenter,
-          child: const _PinTag(
-            icon: Icons.trip_origin_rounded,
-            color: Color(0xFF059669),
-            label: 'الانطلاق',
+          child: GestureDetector(
+            onPanStart: widget.onPickupDragged != null
+                ? (_) => setState(() => _draggingPickup = pickup)
+                : null,
+            onPanUpdate: widget.onPickupDragged != null
+                ? (d) {
+                    if (!_mapReady) return;
+                    final next = _offsetLatLngByScreenDelta(
+                      _draggingPickup ?? pickup,
+                      d.delta,
+                    );
+                    setState(() => _draggingPickup = next);
+                  }
+                : null,
+            onPanEnd: widget.onPickupDragged != null
+                ? (_) {
+                    final finalPt = _draggingPickup;
+                    setState(() => _draggingPickup = null);
+                    if (finalPt != null) {
+                      widget.onPickupDragged!(
+                        finalPt.latitude,
+                        finalPt.longitude,
+                      );
+                    }
+                  }
+                : null,
+            child: const _PinTag(
+              icon: Icons.trip_origin_rounded,
+              color: Color(0xFF059669),
+              label: 'الانطلاق',
+            ),
           ),
         ),
       if (dropoff != null)
@@ -185,10 +465,37 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
           width: 110,
           height: 56,
           alignment: Alignment.topCenter,
-          child: const _PinTag(
-            icon: Icons.location_on_rounded,
-            color: Color(0xFFEA580C),
-            label: 'الوجهة',
+          child: GestureDetector(
+            onPanStart: widget.onDropoffDragged != null
+                ? (_) => setState(() => _draggingDropoff = dropoff)
+                : null,
+            onPanUpdate: widget.onDropoffDragged != null
+                ? (d) {
+                    if (!_mapReady) return;
+                    final next = _offsetLatLngByScreenDelta(
+                      _draggingDropoff ?? dropoff,
+                      d.delta,
+                    );
+                    setState(() => _draggingDropoff = next);
+                  }
+                : null,
+            onPanEnd: widget.onDropoffDragged != null
+                ? (_) {
+                    final finalPt = _draggingDropoff;
+                    setState(() => _draggingDropoff = null);
+                    if (finalPt != null) {
+                      widget.onDropoffDragged!(
+                        finalPt.latitude,
+                        finalPt.longitude,
+                      );
+                    }
+                  }
+                : null,
+            child: const _PinTag(
+              icon: Icons.location_on_rounded,
+              color: Color(0xFFEA580C),
+              label: 'الوجهة',
+            ),
           ),
         ),
       if (driver != null)
@@ -209,11 +516,11 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
               ],
             ),
             child: Transform.rotate(
-              angle: widget.driverHeading * math.pi / 180,
+              angle: animatedHeading * math.pi / 180,
               child: const Icon(
-                Icons.navigation_rounded,
+                Icons.directions_car_filled_rounded,
                 color: Colors.white,
-                size: 20,
+                size: 22,
               ),
             ),
           ),
@@ -221,16 +528,18 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
     ];
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(widget.isFullScreen ? 0 : 20),
       child: Container(
-        height: 320,
+        height: widget.isFullScreen ? double.infinity : 360,
         decoration: BoxDecoration(
           color: const Color(0xFF1E293B),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: widget.topLabelColor ?? const Color(0xFFCBD5E1),
-            width: widget.topLabelColor != null ? 2 : 1,
-          ),
+          borderRadius: BorderRadius.circular(widget.isFullScreen ? 0 : 20),
+          border: widget.isFullScreen
+              ? null
+              : Border.all(
+                  color: widget.topLabelColor ?? const Color(0xFFCBD5E1),
+                  width: widget.topLabelColor != null ? 2 : 1,
+                ),
         ),
         child: Stack(
           children: [
@@ -246,10 +555,25 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                   onMapReady: () {
                     _mapReady = true;
                     _mapController.move(center, _currentZoom);
+                    if (widget.isFullScreen) {
+                      _fitRouteBoundsIfPossible();
+                    }
                   },
-                  onPositionChanged: (cam, _) => _currentZoom = cam.zoom,
-                  onTap: (_, latLng) =>
-                      widget.onTapMap?.call(latLng.latitude, latLng.longitude),
+                  onPositionChanged: (cam, hasGesture) {
+                    _currentZoom = cam.zoom;
+                    final rotChanged =
+                        (cam.rotation - _mapRotation).abs() > 0.5;
+                    if (rotChanged || (hasGesture && !_hasPanned)) {
+                      setState(() {
+                        _mapRotation = cam.rotation;
+                        if (hasGesture) _hasPanned = true;
+                      });
+                    }
+                  },
+                  onTap: (_, latLng) {
+                    if (_hasPanned) setState(() => _hasPanned = false);
+                    widget.onTapMap?.call(latLng.latitude, latLng.longitude);
+                  },
                 ),
                 children: [
                   TileLayer(
@@ -261,12 +585,12 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                     tileDimension: 256,
                     tileBuilder: _isNightActive
                         ? (context, tileWidget, tile) => ColorFiltered(
-                              colorFilter:
-                                  _tileStyle == _MapTileStyle.googleHybridAr
-                                      ? _satelliteNightFilter
-                                      : _streetsNightFilter,
-                              child: tileWidget,
-                            )
+                            colorFilter:
+                                _tileStyle == _MapTileStyle.googleHybridAr
+                                ? _satelliteNightFilter
+                                : _streetsNightFilter,
+                            child: tileWidget,
+                          )
                         : null,
                   ),
                   if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
@@ -274,6 +598,77 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                 ],
               ),
             ),
+
+            // دبوس مركزي اختياري لضبط الموقع بدقة عند سحب الخريطة باليد
+            if (widget.showCenterPinSelector && widget.onTapMap != null)
+              IgnorePointer(
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        widget.topLabelIcon ?? Icons.add_location_alt_rounded,
+                        color: widget.topLabelColor ?? const Color(0xFF0F766E),
+                        size: 32,
+                        shadows: const [
+                          Shadow(color: Colors.black54, blurRadius: 6),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                  ),
+                ),
+              ),
+
+            if (widget.showCenterPinSelector &&
+                _hasPanned &&
+                widget.onTapMap != null)
+              Positioned(
+                bottom: 46,
+                left: 56,
+                right: 56,
+                child: Center(
+                  child: Material(
+                    color: (widget.topLabelColor ?? const Color(0xFF0F766E))
+                        .withValues(alpha: 0.95),
+                    borderRadius: BorderRadius.circular(999),
+                    elevation: 4,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () {
+                        final c = _mapController.camera.center;
+                        setState(() => _hasPanned = false);
+                        widget.onTapMap?.call(c.latitude, c.longitude);
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.push_pin_rounded,
+                              color: Colors.white,
+                              size: 15,
+                            ),
+                            SizedBox(width: 6),
+                            Text(
+                              'تثبيت مركز الخريطة هنا',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
 
             if (widget.topPlaceLabel != null &&
                 widget.topPlaceLabel!.isNotEmpty)
@@ -283,66 +678,87 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                 left: 56,
                 child: Align(
                   alignment: Alignment.topRight,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: (widget.topLabelColor ?? const Color(0xFF0F172A))
-                          .withValues(alpha: 0.92),
+                  child: Material(
+                    color: (widget.topLabelColor ?? const Color(0xFF0F172A))
+                        .withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(12),
+                    elevation: 3,
+                    child: InkWell(
+                      onTap: widget.onTapTopLabel,
                       borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.22),
-                          blurRadius: 6,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
                         ),
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.topLabelIcon != null) ...[
-                          Icon(
-                            widget.topLabelIcon,
-                            color: Colors.white,
-                            size: 15,
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        Flexible(
-                          child: Text(
-                            widget.topPlaceLabel!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.bold,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (widget.topLabelIcon != null) ...[
+                              Icon(
+                                widget.topLabelIcon,
+                                color: Colors.white,
+                                size: 15,
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Flexible(
+                              child: Text(
+                                widget.topPlaceLabel!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                             ),
-                          ),
+                            if (widget.onTapTopLabel != null) ...[
+                              const SizedBox(width: 6),
+                              const Icon(
+                                Icons.swap_horiz_rounded,
+                                color: Colors.white,
+                                size: 16,
+                              ),
+                            ],
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
 
-            // أزرار التحكم يسار الخريطة
+            // أزرار التحكم السبعة يسار الخريطة (مطابقة تماماً لتطبيق السائق)
             Positioned(
               top: 10,
               left: 10,
               child: Column(
                 children: [
-                  _CtrlBtn(icon: Icons.add_rounded, onTap: () => _zoomBy(1.0)),
+                  _MapControlButton(
+                    icon: Icons.add_rounded,
+                    tooltip: 'تكبير (+1)',
+                    onTap: () => _zoomBy(1.0),
+                  ),
                   const SizedBox(height: 6),
-                  _CtrlBtn(
-                      icon: Icons.remove_rounded, onTap: () => _zoomBy(-1.0)),
+                  _MapControlButton(
+                    icon: Icons.remove_rounded,
+                    tooltip: 'تصغير (-1)',
+                    onTap: () => _zoomBy(-1.0),
+                  ),
                   const SizedBox(height: 6),
-                  _CtrlBtn(icon: Icons.my_location_rounded, onTap: _recenter),
+                  _MapControlButton(
+                    icon: Icons.my_location_rounded,
+                    tooltip: 'تحديد موقعي الحالي (GPS)',
+                    onTap: _recenter,
+                  ),
                   const SizedBox(height: 6),
-                  _CtrlBtn(
+                  _MapControlButton(
                     icon: Icons.layers_outlined,
+                    tooltip: _tileStyle == _MapTileStyle.googleHybridAr
+                        ? 'التبديل إلى خريطة الشوارع العادية'
+                        : 'التبديل إلى القمر الصناعي الهجين',
                     active: _tileStyle == _MapTileStyle.googleHybridAr,
                     onTap: () => setState(() {
                       _tileStyle = _tileStyle == _MapTileStyle.googleHybridAr
@@ -351,10 +767,15 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                     }),
                   ),
                   const SizedBox(height: 6),
-                  _CtrlBtn(
+                  _MapControlButton(
                     icon: _isNightActive
                         ? Icons.dark_mode_rounded
                         : Icons.light_mode_rounded,
+                    tooltip: _themeMode == _MapThemeMode.auto
+                        ? 'الوضع: تلقائي حسب الوقت (${_isNightActive ? 'ليلي' : 'نهاري'})'
+                        : _themeMode == _MapThemeMode.night
+                        ? 'الوضع: ليلي دائماً'
+                        : 'الوضع: نهاري دائماً',
                     active: _isNightActive,
                     onTap: () => setState(() {
                       _themeMode = switch (_themeMode) {
@@ -363,6 +784,25 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                         _MapThemeMode.night => _MapThemeMode.auto,
                       };
                     }),
+                  ),
+                  const SizedBox(height: 6),
+                  _MapControlButton(
+                    icon: Icons.explore_outlined,
+                    tooltip: 'إعادة توجيه البوصلة للشمال',
+                    active: _mapRotation.abs() > 1.0,
+                    rotationAngle: _mapRotation * math.pi / 180,
+                    onTap: _resetNorthCompass,
+                  ),
+                  const SizedBox(height: 6),
+                  _MapControlButton(
+                    icon: widget.isFullScreen
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                    tooltip: widget.isFullScreen
+                        ? 'تصغير الخريطة'
+                        : 'ملء الشاشة واحتواء المسار',
+                    active: widget.isFullScreen,
+                    onTap: _openFullScreenMap,
                   ),
                 ],
               ),
@@ -407,11 +847,7 @@ class _PinTag extends StatelessWidget {
   final Color color;
   final String label;
 
-  const _PinTag({
-    required this.icon,
-    required this.color,
-    required this.label,
-  });
+  const _PinTag({required this.icon, required this.color, required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -439,19 +875,28 @@ class _PinTag extends StatelessWidget {
   }
 }
 
-class _CtrlBtn extends StatelessWidget {
+class _MapControlButton extends StatelessWidget {
   final IconData icon;
+  final String tooltip;
   final VoidCallback onTap;
   final bool active;
+  final double rotationAngle;
 
-  const _CtrlBtn({
+  const _MapControlButton({
     required this.icon,
+    required this.tooltip,
     required this.onTap,
     this.active = false,
+    this.rotationAngle = 0.0,
   });
 
   @override
   Widget build(BuildContext context) {
+    final iconWidget = Icon(
+      icon,
+      size: 18,
+      color: active ? Colors.white : const Color(0xFF0F172A),
+    );
     return Material(
       color: active
           ? const Color(0xFF0F766E)
@@ -461,13 +906,14 @@ class _CtrlBtn extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(10),
-        child: SizedBox(
-          width: 34,
-          height: 34,
-          child: Icon(
-            icon,
-            size: 18,
-            color: active ? Colors.white : const Color(0xFF0F172A),
+        child: Tooltip(
+          message: tooltip,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: rotationAngle != 0.0
+                ? Transform.rotate(angle: rotationAngle, child: iconWidget)
+                : iconWidget,
           ),
         ),
       ),
