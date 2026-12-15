@@ -745,7 +745,41 @@ const updateMyLocation = async (driverId, { latitude, longitude, heading = null,
       [numericDriverId]
     );
     if (activeRideRows.length > 0) {
-      proximity = await evaluateRideProximity(getIo(), activeRideRows[0], cleanLat, cleanLng);
+      const activeRide = activeRideRows[0];
+      const io = getIo();
+      proximity = await evaluateRideProximity(io, activeRide, cleanLat, cleanLng);
+
+      // حفظ النقطة في سجل مسار الرحلة وبثها فوراً للعميل عبر Socket.IO
+      await db.query(
+        'INSERT INTO ride_tracking (ride_id, latitude, longitude, heading) VALUES ($1, $2, $3, $4)',
+        [activeRide.ride_id, cleanLat, cleanLng, cleanHeading]
+      );
+
+      if (io && proximity) {
+        const updatePayload = {
+          ride_id: Number(activeRide.ride_id),
+          driver_id: numericDriverId,
+          lat: cleanLat,
+          lng: cleanLng,
+          heading: cleanHeading ?? 0,
+          speed: 0,
+          speed_kmh: 0,
+          ride_status: activeRide.ride_status,
+          distance_km: Number(proximity.distance_km.toFixed(3)),
+          remaining_distance_km: Number(proximity.distance_km.toFixed(3)),
+          distance_meters: proximity.distance_meters,
+          remaining_distance_meters: proximity.distance_meters,
+          eta_minutes: proximity.eta_minutes,
+          timestamp: new Date().toISOString()
+        };
+        const rooms = io
+          .to(`ride_${activeRide.ride_id}`)
+          .to(`ride:${activeRide.ride_id}`)
+          .to(`user:${activeRide.passenger_id}`)
+          .to('admin:live-map');
+        rooms.emit('driver_location_changed', updatePayload);
+        rooms.emit('ride:location:update', updatePayload);
+      }
     }
   } catch (_) {
     proximity = null;

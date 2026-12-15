@@ -540,6 +540,7 @@ const acceptRideRequest = async (driverId, requestId, payload = {}) => {
   const io = getIo();
   if (io) {
     io.to(`user:${createdRide.passenger_id}`)
+      .to(`ride_${createdRide.ride_id}`)
       .to(`ride:${createdRide.ride_id}`)
       .to('admin:live-map')
       .emit('ride:accepted', createdRide);
@@ -573,7 +574,10 @@ const updateRideStatus = async (actor, rideId, payload) => {
         r.passenger_id,
         r.driver_id,
         r.ride_status,
-        rq.estimated_distance_km
+        rq.pricing_id,
+        rq.estimated_distance_km,
+        rq.estimated_duration_minutes,
+        rq.estimated_fare
       FROM rides r
       JOIN ride_requests rq ON rq.request_id = r.request_id
       WHERE r.ride_id = $1
@@ -606,22 +610,55 @@ const updateRideStatus = async (actor, rideId, payload) => {
     const params = [nextStatus];
 
     if (nextStatus === RIDE_STATUS.COMPLETED) {
-      // قيد chk_rides_completed_data يتطلب actual_distance_km غير فارغ، والمشغل يحسب final_fare تلقائياً
-      const actualDistanceKm =
-        payload.actual_distance_km !== undefined && payload.actual_distance_km !== null
-          ? Number(payload.actual_distance_km)
-          : Number(ride.estimated_distance_km);
+      const estDistanceKm = Number(ride.estimated_distance_km || 0.1);
+      const estDurationMin = Number(ride.estimated_duration_minutes || 1);
+      const estFare = Number(ride.estimated_fare || 0);
+
+      const hasReportedDistance =
+        payload.actual_distance_km !== undefined &&
+        payload.actual_distance_km !== null &&
+        Number.isFinite(Number(payload.actual_distance_km)) &&
+        Number(payload.actual_distance_km) > 0;
+
+      const reportedDistanceKm = hasReportedDistance
+        ? Number(payload.actual_distance_km)
+        : estDistanceKm;
+
+      // إذا لم يغيّر العميل وجهته وكانت المسافة الفعلية ضمن فارق < 20% (أو المحاكي لم يتحرك)
+      // نعتمد الأجرة التقديرية المحفوظة في الطلب (estimated_fare) كأجرة نهائية مطابقة تماماً
+      const distanceDiffRatio =
+        estDistanceKm > 0
+          ? Math.abs(reportedDistanceKm - estDistanceKm) / estDistanceKm
+          : 0;
+      const useEstimatedFare =
+        !hasReportedDistance || reportedDistanceKm <= 0.1 || distanceDiffRatio < 0.2;
+
+      const actualDistanceKm = useEstimatedFare ? estDistanceKm : reportedDistanceKm;
+      const actualDurationMinutes =
+        payload.actual_duration_minutes !== undefined &&
+        payload.actual_duration_minutes !== null &&
+        !useEstimatedFare
+          ? Number(payload.actual_duration_minutes)
+          : estDurationMin;
+
+      let finalFare = estFare;
+      if (!useEstimatedFare) {
+        // نفس معادلة التسعير الموحدة (fn_calculate_fare: base_fare + km + minute مع minimum_fare)
+        const { rows: fareRows } = await client.query(
+          'SELECT fn_calculate_fare($1, $2, $3) AS computed_fare',
+          [Number(ride.pricing_id), actualDistanceKm, actualDurationMinutes]
+        );
+        finalFare = Number(fareRows[0]?.computed_fare ?? estFare);
+      }
 
       params.push(actualDistanceKm);
       setClauses.push(`actual_distance_km = $${params.length}`);
 
-      if (
-        payload.actual_duration_minutes !== undefined &&
-        payload.actual_duration_minutes !== null
-      ) {
-        params.push(Number(payload.actual_duration_minutes));
-        setClauses.push(`actual_duration_minutes = $${params.length}`);
-      }
+      params.push(actualDurationMinutes);
+      setClauses.push(`actual_duration_minutes = $${params.length}`);
+
+      params.push(finalFare);
+      setClauses.push(`final_fare = $${params.length}`);
     }
 
     if (nextStatus === RIDE_STATUS.CANCELLED) {
@@ -652,7 +689,8 @@ const updateRideStatus = async (actor, rideId, payload) => {
   // بث التحديث اللحظي لغرفة الرحلة وللراكب والسائق ولوحة المراقبة
   const io = getIo();
   if (io) {
-    io.to(`ride:${updatedRide.ride_id}`)
+    io.to(`ride_${updatedRide.ride_id}`)
+      .to(`ride:${updatedRide.ride_id}`)
       .to(`user:${updatedRide.passenger_id}`)
       .to(`user:${updatedRide.driver_id}`)
       .to('admin:live-map')

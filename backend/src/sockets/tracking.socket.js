@@ -3,7 +3,7 @@ const { calculateHaversineDistanceKm, estimateDurationMinutes } = require('../ut
 const { PERMISSIONS } = require('../constants/permissions');
 const { evaluateRideProximity } = require('../services/proximity.service');
 
-const DB_SYNC_INTERVAL_MS = 5000;
+const DB_SYNC_INTERVAL_MS = 3000;
 const lastDriverSyncMap = new Map();
 
 const ACTIVE_RIDE_STATES = new Set(['accepted', 'arriving', 'in_progress']);
@@ -81,8 +81,10 @@ const registerTrackingHandlers = (io, socket) => {
         });
       }
 
-      const roomName = `ride:${ride.ride_id}`;
+      const roomName = `ride_${ride.ride_id}`;
+      const legacyRoomName = `ride:${ride.ride_id}`;
       await socket.join(roomName);
+      await socket.join(legacyRoomName);
 
       return replyAck(ack, {
         success: true,
@@ -98,8 +100,8 @@ const registerTrackingHandlers = (io, socket) => {
     }
   });
 
-  // 2. استقبال إحداثيات السائق وحساب المسافة وأقصر خط والـ ETA وبثها مع الحفظ الذكي المقتصد
-  socket.on('driver:location:send', async (payload = {}, ack) => {
+  // 2. معالج موحد لاستقبال إحداثيات السائق عبر driver:location_update أو driver:location:send
+  const handleDriverLocationUpdate = async (payload = {}, ack) => {
     try {
       const rideId = Number(payload.rideId ?? payload.ride_id);
       const lat = Number(payload.lat ?? payload.latitude);
@@ -116,8 +118,6 @@ const registerTrackingHandlers = (io, socket) => {
       const observedTime = Date.parse(observedAt);
 
       if (
-        !Number.isInteger(rideId) ||
-        rideId <= 0 ||
         !Number.isFinite(lat) ||
         lat < -90 ||
         lat > 90 ||
@@ -130,7 +130,29 @@ const registerTrackingHandlers = (io, socket) => {
       ) {
         return replyAck(ack, {
           success: false,
-          error: { code: 'VALIDATION_ERROR', message: 'بيانات موقع السائق أو الرحلة غير صالحة' }
+          error: { code: 'VALIDATION_ERROR', message: 'إحداثيات موقع السائق غير صالحة' }
+        });
+      }
+
+      // إذا لم يُرسل ride_id (السائق متصل فقط بدون رحلة)، نحدّث driver_realtime_locations مباشرة
+      if (!Number.isInteger(rideId) || rideId <= 0) {
+        await db.query(
+          `
+          INSERT INTO driver_realtime_locations (
+            driver_id, current_latitude, current_longitude, heading, updated_at
+          )
+          VALUES ($1, $2, $3, $4, now())
+          ON CONFLICT (driver_id) DO UPDATE
+          SET current_latitude  = EXCLUDED.current_latitude,
+              current_longitude = EXCLUDED.current_longitude,
+              heading           = EXCLUDED.heading,
+              updated_at        = now()
+          `,
+          [socket.user.userId, lat, lng, heading]
+        );
+        return replyAck(ack, {
+          success: true,
+          data: { driver_id: socket.user.userId, lat, lng, heading, timestamp: new Date().toISOString() }
         });
       }
 
@@ -193,10 +215,10 @@ const registerTrackingHandlers = (io, socket) => {
           error: { code: 'STALE_LOCATION', message: 'موقع أقدم أو مكرر؛ احتُفظ بآخر موقع معروف' } });
       }
 
-      // تقييم الاقتراب (< 200 متر) وبث driver_near_pickup / driver_near_dropoff وتسجيل إشعار
+      // تقييم الاقتراب (< 200م و < 50م لحدث driver_arrived_nearby)
       const proximity = await evaluateRideProximity(io, ride, lat, lng, effectiveSpeedKmh);
 
-      // الحفظ الذكي في PostgreSQL (Throttled DB Sync كل 5 ثوانٍ أو عند أول نقطة)
+      // الحفظ الذكي في PostgreSQL (كل 3 ثوانٍ أو عند أول نقطة)
       const now = Date.now();
       const syncKey = `${socket.user.userId}:${ride.ride_id}`;
       const lastSync = lastDriverSyncMap.get(syncKey);
@@ -211,16 +233,23 @@ const registerTrackingHandlers = (io, socket) => {
         lastDriverSyncMap.set(syncKey, { timestamp: now, lat, lng });
       }
 
+      const distanceMeters = proximity
+        ? proximity.distance_meters
+        : Math.round(remainingDistanceKm * 1000);
+
       const updatePayload = {
         ride_id: Number(ride.ride_id),
         driver_id: socket.user.userId,
         lat,
         lng,
-        heading,
-        speed_kmh: speed,
+        heading: heading ?? 0,
+        speed: speed ?? 0,
+        speed_kmh: speed ?? 0,
         ride_status: ride.ride_status,
-        remaining_distance_km: remainingDistanceKm,
-        remaining_distance_meters: proximity ? proximity.distance_meters : Math.round(remainingDistanceKm * 1000),
+        distance_km: Number(remainingDistanceKm.toFixed(3)),
+        remaining_distance_km: Number(remainingDistanceKm.toFixed(3)),
+        distance_meters: distanceMeters,
+        remaining_distance_meters: distanceMeters,
         is_near_target: proximity ? proximity.is_near : false,
         eta_minutes: etaMinutes,
         short_line: shortLine,
@@ -228,8 +257,14 @@ const registerTrackingHandlers = (io, socket) => {
         timestamp: saved[0].updated_at
       };
 
-      const roomName = `ride:${ride.ride_id}`;
-      io.to(roomName).to('admin:live-map').emit('ride:location:update', updatePayload);
+      const targetRooms = io
+        .to(`ride_${ride.ride_id}`)
+        .to(`ride:${ride.ride_id}`)
+        .to(`user:${ride.passenger_id}`)
+        .to('admin:live-map');
+
+      targetRooms.emit('driver_location_changed', updatePayload);
+      targetRooms.emit('ride:location:update', updatePayload);
 
       return replyAck(ack, {
         success: true,
@@ -241,7 +276,10 @@ const registerTrackingHandlers = (io, socket) => {
         error: { code: 'LOCATION_SEND_ERROR', message: error.message }
       });
     }
-  });
+  };
+
+  socket.on('driver:location_update', handleDriverLocationUpdate);
+  socket.on('driver:location:send', handleDriverLocationUpdate);
 
   // 3. بث موقع الراكب اللحظي للسائق قبل الانطلاق لتسهيل الوصول لنقطة الالتقاء (Pickup Point)
   socket.on('passenger:location:send', async (payload = {}, ack) => {

@@ -755,7 +755,11 @@ const acceptRideRequest = async (driverUserId, requestId, payload = {}) => {
     return getHydratedRideWithExecutor(client, insertRes.rows[0].ride_id);
   });
   const io = getIo();
-  io?.to(`user:${ride.passenger_id}`).to(`ride:${ride.ride_id}`).emit('ride:accepted', ride);
+  io?.to(`user:${ride.passenger_id}`)
+    .to(`ride_${ride.ride_id}`)
+    .to(`ride:${ride.ride_id}`)
+    .to('admin:live-map')
+    .emit('ride:accepted', ride);
   io?.to('drivers:online').emit('ride:request:taken', {
     request_id: ride.request_id,
     ride_id: ride.ride_id,
@@ -1000,7 +1004,8 @@ const listAdminRides = async (query = {}) => {
  * 10. إلغاء إداري لرحلة نشطة + توثيق في سجل التدقيق الإداري (admin_audit_logs)
  */
 const emitRideStatus = (ride) => {
-  getIo()?.to(`ride:${ride.ride_id}`)
+  getIo()?.to(`ride_${ride.ride_id}`)
+    .to(`ride:${ride.ride_id}`)
     .to(`user:${ride.passenger_id}`)
     .to(`user:${ride.driver_id}`)
     .to('admin:live-map').emit('ride:status:updated', ride);

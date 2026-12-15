@@ -45,8 +45,10 @@ class ApiEndpoints {
   static const String driverRatings = '/drivers/me/ratings';
   static const String onlineDriversLocations = '/drivers/online-locations';
 
-  // مسارات الكتالوج
+  // مسارات الكتالوج والخرائط (Geo)
   static const String vehicleCategories = '/vehicle-categories';
+  static const String geoReverse = '/geo/reverse';
+  static const String geoSearch = '/geo/search';
 
   // مسارات طلبات الرحلات والرحلات النشطة والسجل
   static const String availableRideRequests = '/ride-requests/available';

@@ -29,8 +29,14 @@ class PassengerRideController extends GetxController {
   // نقاط الانطلاق والوجهة والمعالم المرجعية (جدول locations)
   final RxDouble pickupLat = defaultIbbLat.obs;
   final RxDouble pickupLng = defaultIbbLng.obs;
-  final RxString pickupAddress = 'وسط مدينة إب'.obs;
+  final RxString pickupAddress = 'جاري تحديد اسم المعلم...'.obs;
   final RxnInt pickupLocationId = RxnInt();
+  final RxBool isPickupManuallySet = false.obs;
+  final RxBool isResolvingPickup = false.obs;
+  final RxBool isResolvingDropoff = false.obs;
+  final RxInt cameraRecenterTrigger = 0.obs;
+  final RxDouble focusLat = defaultIbbLat.obs;
+  final RxDouble focusLng = defaultIbbLng.obs;
 
   final RxnDouble dropoffLat = RxnDouble();
   final RxnDouble dropoffLng = RxnDouble();
@@ -38,7 +44,46 @@ class PassengerRideController extends GetxController {
   final RxnInt dropoffLocationId = RxnInt();
 
   final RxList<ReferenceLocationModel> referenceLocations =
+      <ReferenceLocationModel>[...ReverseGeocodingService.ibbCatalog].obs;
+  final RxString searchQuery = ''.obs;
+  final RxList<ReferenceLocationModel> searchResults =
       <ReferenceLocationModel>[].obs;
+  final RxBool isSearchingPlaces = false.obs;
+
+  List<ReferenceLocationModel> get filteredLocations {
+    final q = searchQuery.value.trim().toLowerCase();
+    if (q.isEmpty) return referenceLocations;
+    if (searchResults.isNotEmpty) return searchResults;
+    return referenceLocations
+        .where(
+          (loc) =>
+              loc.title.toLowerCase().contains(q) ||
+              loc.addressText.toLowerCase().contains(q),
+        )
+        .toList();
+  }
+
+  /// بحث ذكي في قاموس معالم إب + OpenStreetMap Nominatim
+  Future<void> searchIbbPlaces(String query) async {
+    searchQuery.value = query;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      searchResults.clear();
+      return;
+    }
+    isSearchingPlaces.value = true;
+    try {
+      final results = await ReverseGeocodingService.searchPlacesInIbb(
+        trimmed,
+        extraLocations: referenceLocations.toList(),
+      );
+      if (searchQuery.value.trim() == trimmed) {
+        searchResults.assignAll(results);
+      }
+    } finally {
+      isSearchingPlaces.value = false;
+    }
+  }
 
   /// وضع النقر على الخريطة: 'pickup' أو 'dropoff'
   final RxString selectionMode = 'dropoff'.obs;
@@ -69,8 +114,34 @@ class PassengerRideController extends GetxController {
   final RxnDouble liveDriverLng = RxnDouble();
   final RxDouble liveDriverHeading = 0.0.obs;
   final RxnDouble liveRemainingDistanceKm = RxnDouble();
+  final RxnInt liveDistanceMeters = RxnInt();
   final RxnInt liveEtaMinutes = RxnInt();
+  final RxBool isDriverArrivedNearby = false.obs;
   final RxBool isCancelling = false.obs;
+
+  /// نص المسافة المتبقية الحقيقية بالعربية (مثلاً: "يبعد عنك 450 متر")
+  String get formattedLiveDistanceArabic {
+    final meters = liveDistanceMeters.value ??
+        (liveRemainingDistanceKm.value != null
+            ? (liveRemainingDistanceKm.value! * 1000).round()
+            : null);
+    if (meters == null) return '';
+    if (meters < 1000) {
+      return 'يبعد عنك $meters متر';
+    }
+    return 'يبعد عنك ${(meters / 1000).toStringAsFixed(1)} كم';
+  }
+
+  /// نص الوقت المتوقع للوصول بالعربية (مثلاً: "يصل خلال دقيقتين")
+  String get formattedLiveEtaArabic {
+    final mins = liveEtaMinutes.value;
+    if (mins == null) return '';
+    if (mins <= 0) return 'وصل تقريباً';
+    if (mins == 1) return 'يصل خلال دقيقة واحدة';
+    if (mins == 2) return 'يصل خلال دقيقتين';
+    if (mins <= 10) return 'يصل خلال $mins دقائق';
+    return 'يصل خلال $mins دقيقة';
+  }
 
   Timer? _driversTimer;
   int _estimateRevision = 0;
@@ -131,30 +202,89 @@ class PassengerRideController extends GetxController {
       final res = await _dioClient.get(ApiEndpoints.locations);
       final body = res.data as Map<String, dynamic>;
       final raw = body['data'] as List<dynamic>? ?? const [];
-      referenceLocations.assignAll(
-        raw
-            .whereType<Map<String, dynamic>>()
-            .map(ReferenceLocationModel.fromJson)
-            .toList(),
-      );
-    } catch (_) {}
+      final dbLocations = raw
+          .whereType<Map<String, dynamic>>()
+          .map(ReferenceLocationModel.fromJson)
+          .toList();
+      final merged = <ReferenceLocationModel>[...dbLocations];
+      for (final fallback in ReverseGeocodingService.ibbCatalog) {
+        final exists = merged.any(
+          (m) => m.title.trim() == fallback.title.trim(),
+        );
+        if (!exists) merged.add(fallback);
+      }
+      referenceLocations.assignAll(merged);
+    } catch (_) {
+      if (referenceLocations.isEmpty) {
+        referenceLocations.assignAll(ReverseGeocodingService.ibbCatalog);
+      }
+    }
   }
 
-  /// اختيار معلم مرجعي من جدول locations كنقطة انطلاق أو وجهة حسب الوضع النشط
-  Future<void> selectReferenceLocation(ReferenceLocationModel loc) async {
-    if (selectionMode.value == 'pickup') {
+  /// تبديل وضع التحديد على الخريطة بين نقطة الانطلاق والوجهة بضغطة واحدة
+  void toggleSelectionMode() {
+    selectionMode.value =
+        selectionMode.value == 'pickup' ? 'dropoff' : 'pickup';
+  }
+
+  /// تبديل (Swap) نقطة الانطلاق مع الوجهة وإعادة حساب التسعيرة تلقائياً
+  Future<void> swapPickupAndDropoff() async {
+    if (dropoffLat.value == null || dropoffLng.value == null) {
+      _showInfo('يرجى تحديد الوجهة أولاً قبل التبديل');
+      return;
+    }
+    final oldPickupLat = pickupLat.value;
+    final oldPickupLng = pickupLng.value;
+    final oldPickupAddr = pickupAddress.value;
+    final oldPickupLocId = pickupLocationId.value;
+
+    pickupLat.value = dropoffLat.value!;
+    pickupLng.value = dropoffLng.value!;
+    pickupAddress.value = dropoffAddress.value;
+    pickupLocationId.value = dropoffLocationId.value;
+    isPickupManuallySet.value = true;
+
+    dropoffLat.value = oldPickupLat;
+    dropoffLng.value = oldPickupLng;
+    dropoffAddress.value = oldPickupAddr;
+    dropoffLocationId.value = oldPickupLocId;
+
+    focusLat.value = pickupLat.value;
+    focusLng.value = pickupLng.value;
+    cameraRecenterTrigger.value += 1;
+
+    await estimateFare();
+  }
+
+  /// اختيار معلم مرجعي من القائمة أو البحث كنقطة انطلاق أو وجهة مع تحريك الخريطة إليه فوراً
+  Future<void> selectReferenceLocation(
+    ReferenceLocationModel loc, {
+    String? targetMode,
+  }) async {
+    final mode = targetMode ?? selectionMode.value;
+    final validDbId = loc.locationId > 0 ? loc.locationId : null;
+    final displayLabel =
+        loc.addressText.trim().isNotEmpty ? loc.addressText : loc.title;
+    if (mode == 'pickup') {
       _pickupRevision++;
       pickupLat.value = loc.latitude;
       pickupLng.value = loc.longitude;
-      pickupAddress.value = loc.title;
-      pickupLocationId.value = loc.locationId;
+      pickupAddress.value = displayLabel;
+      pickupLocationId.value = validDbId;
+      isPickupManuallySet.value = true;
     } else {
       _dropoffRevision++;
       dropoffLat.value = loc.latitude;
       dropoffLng.value = loc.longitude;
-      dropoffAddress.value = loc.title;
-      dropoffLocationId.value = loc.locationId;
+      dropoffAddress.value = displayLabel;
+      dropoffLocationId.value = validDbId;
     }
+    focusLat.value = loc.latitude;
+    focusLng.value = loc.longitude;
+    cameraRecenterTrigger.value += 1;
+    searchQuery.value = '';
+    searchResults.clear();
+
     if (dropoffLat.value != null && dropoffLng.value != null) {
       await estimateFare();
     }
@@ -174,12 +304,23 @@ class PassengerRideController extends GetxController {
     } catch (_) {}
   }
 
-  /// تحديد نقطة الانطلاق تلقائياً عبر GPS (مع بديل إب عند التعذر)
-  Future<void> detectCurrentLocationAsPickup() async {
+  /// التحقق من أن الإحداثيات داخل النطاق الجغرافي لليمن (لتفادي إحداثيات المحاكي الافتراضية في أمريكا)
+  bool _isInsideYemen(double lat, double lng) {
+    return lat >= 12.0 && lat <= 19.5 && lng >= 41.5 && lng <= 54.5;
+  }
+
+  /// تحديد نقطة الانطلاق تلقائياً عبر GPS (لا يُعيد تعيينها إذا اختارها العميل يدوياً إلا عند الضغط على زر GPS)
+  Future<void> detectCurrentLocationAsPickup({bool forceManual = false}) async {
+    if (!forceManual && isPickupManuallySet.value) {
+      return;
+    }
+    if (forceManual) {
+      isPickupManuallySet.value = false;
+    }
+
     final revision = ++_pickupRevision;
-    var latitude = pickupLat.value;
-    var longitude = pickupLng.value;
-    var locationId = pickupLocationId.value;
+    double resolvedLat = defaultIbbLat;
+    double resolvedLng = defaultIbbLng;
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
       if (enabled) {
@@ -195,56 +336,111 @@ class PassengerRideController extends GetxController {
               timeLimit: Duration(seconds: 4),
             ),
           );
-          latitude = double.parse(pos.latitude.toStringAsFixed(6));
-          longitude = double.parse(pos.longitude.toStringAsFixed(6));
-          locationId = null;
+          if (_isInsideYemen(pos.latitude, pos.longitude)) {
+            resolvedLat = double.parse(pos.latitude.toStringAsFixed(6));
+            resolvedLng = double.parse(pos.longitude.toStringAsFixed(6));
+          }
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // في المحاكي أو عند انتهاء المهلة (4 ثوانٍ) نستخدم إحداثيات وسط مدينة إب مباشرة
+    }
 
-    if (isClosed || revision != _pickupRevision) return;
-    final address = await ReverseGeocodingService.resolveAddress(
-      latitude,
-      longitude,
-    );
-    if (isClosed || revision != _pickupRevision) return;
-    pickupLat.value = latitude;
-    pickupLng.value = longitude;
-    pickupLocationId.value = locationId;
-    pickupAddress.value = address;
+    // حماية إضافية: إذا قام العميل بتحديد الانطلاق يدوياً أثناء انتظار GPS لا نستبدله
+    if (!forceManual && isPickupManuallySet.value) {
+      return;
+    }
+
+    pickupLat.value = resolvedLat;
+    pickupLng.value = resolvedLng;
+    pickupLocationId.value = null;
+    focusLat.value = resolvedLat;
+    focusLng.value = resolvedLng;
+    cameraRecenterTrigger.value += 1;
+
+    isResolvingPickup.value = true;
+    pickupAddress.value = 'جاري تحديد اسم المعلم...';
+    try {
+      final resolvedAddr = await ReverseGeocodingService.fetchRealAddress(
+        resolvedLat,
+        resolvedLng,
+      );
+      if (forceManual || !isPickupManuallySet.value) {
+        pickupAddress.value = resolvedAddr;
+      }
+    } finally {
+      isResolvingPickup.value = false;
+    }
+
+      if (isClosed || revision != _pickupRevision) return;
     if (dropoffLat.value != null && dropoffLng.value != null) {
       await estimateFare();
     }
   }
 
-  /// النقر على الخريطة لتحديد نقطة الانطلاق أو الوجهة
-  Future<void> onMapTapped(double lat, double lng) async {
-    final isPickup = selectionMode.value == 'pickup';
-    final revision = isPickup ? ++_pickupRevision : ++_dropoffRevision;
+  /// تحديث نقطة الانطلاق مباشرة عبر السيرفر (/api/v1/geo/reverse) عند النقر أو سحب الدبوس الأخضر
+  Future<void> updatePickupCoords(double lat, double lng) async {
+    final revision = ++_pickupRevision;
     final cleanLat = double.parse(lat.toStringAsFixed(6));
     final cleanLng = double.parse(lng.toStringAsFixed(6));
-    final addr = await ReverseGeocodingService.resolveAddress(
-      cleanLat,
-      cleanLng,
-    );
-    if (isClosed || revision != (isPickup ? _pickupRevision : _dropoffRevision)) {
-      return;
-    }
+    isPickupManuallySet.value = true;
+    pickupLat.value = cleanLat;
+    pickupLng.value = cleanLng;
+    pickupLocationId.value = null;
+    isResolvingPickup.value = true;
+    pickupAddress.value = 'جاري تحديد اسم المعلم...';
 
-    if (isPickup) {
-      pickupLat.value = cleanLat;
-      pickupLng.value = cleanLng;
-      pickupAddress.value = addr;
-      pickupLocationId.value = null;
-    } else {
-      dropoffLat.value = cleanLat;
-      dropoffLng.value = cleanLng;
-      dropoffAddress.value = addr;
-      dropoffLocationId.value = null;
+    try {
+      final realName =
+          await ReverseGeocodingService.fetchRealAddress(cleanLat, cleanLng);
+      if (!isClosed &&
+          revision == _pickupRevision &&
+          pickupLat.value == cleanLat &&
+          pickupLng.value == cleanLng) {
+        pickupAddress.value = realName;
+      }
+    } finally {
+      isResolvingPickup.value = false;
     }
 
     if (dropoffLat.value != null && dropoffLng.value != null) {
       await estimateFare();
+    }
+  }
+
+  /// تحديث الوجهة مباشرة عبر السيرفر (/api/v1/geo/reverse) عند النقر أو سحب الدبوس البرتقالي
+  Future<void> updateDropoffCoords(double lat, double lng) async {
+    final revision = ++_dropoffRevision;
+    final cleanLat = double.parse(lat.toStringAsFixed(6));
+    final cleanLng = double.parse(lng.toStringAsFixed(6));
+    dropoffLat.value = cleanLat;
+    dropoffLng.value = cleanLng;
+    dropoffLocationId.value = null;
+    isResolvingDropoff.value = true;
+    dropoffAddress.value = 'جاري تحديد اسم المعلم...';
+
+    try {
+      final realName =
+          await ReverseGeocodingService.fetchRealAddress(cleanLat, cleanLng);
+      if (!isClosed &&
+          revision == _dropoffRevision &&
+          dropoffLat.value == cleanLat &&
+          dropoffLng.value == cleanLng) {
+        dropoffAddress.value = realName;
+      }
+    } finally {
+      isResolvingDropoff.value = false;
+    }
+
+    await estimateFare();
+  }
+
+  /// النقر على الخريطة لتحديد نقطة الانطلاق أو الوجهة
+  Future<void> onMapTapped(double lat, double lng) async {
+    if (selectionMode.value == 'pickup') {
+      await updatePickupCoords(lat, lng);
+    } else {
+      await updateDropoffCoords(lat, lng);
     }
   }
 
@@ -312,6 +508,13 @@ class PassengerRideController extends GetxController {
       _showError('يرجى تحديد الوجهة على الخريطة أولاً');
       return;
     }
+    if (isResolvingPickup.value ||
+        isResolvingDropoff.value ||
+        pickupAddress.value == 'جاري تحديد اسم المعلم...' ||
+        dropoffAddress.value == 'جاري تحديد اسم المعلم...') {
+      _showInfo('انتظر لحظة ريثما يكتمل تحديد اسم المعلم الحقيقي...');
+      return;
+    }
     if (isScheduled.value && scheduledDateTime.value == null) {
       _showError('يرجى اختيار موعد الرحلة المجدولة');
       return;
@@ -329,15 +532,11 @@ class PassengerRideController extends GetxController {
         data: {
           'category_id': selectedCategoryId.value,
           'pickup_location_id': ?pickupLocationId.value,
-          'pickup_address': pickupAddress.value.isNotEmpty
-              ? pickupAddress.value
-              : 'موقع العميل — إب',
+          'pickup_address': pickupAddress.value.trim(),
           'pickup_latitude': pickupLat.value,
           'pickup_longitude': pickupLng.value,
           'dropoff_location_id': ?dropoffLocationId.value,
-          'dropoff_address': dropoffAddress.value.isNotEmpty
-              ? dropoffAddress.value
-              : 'الوجهة المحددة — إب',
+          'dropoff_address': dropoffAddress.value.trim(),
           'dropoff_latitude': dropoffLat.value,
           'dropoff_longitude': dropoffLng.value,
           'payment_method': paymentMethod.value,
@@ -413,8 +612,10 @@ class PassengerRideController extends GetxController {
               : 'إلغاء من قِبل العميل',
         },
       );
+      _resetLiveTrackingState();
       activeRide.value = null;
       pendingRequest.value = null;
+      _socketService.clearActiveRideRoom();
       _showInfo('تم إلغاء الرحلة بنجاح');
       Get.offAll(() => const PassengerHomeScreen());
     } catch (error) {
@@ -466,10 +667,21 @@ class PassengerRideController extends GetxController {
     }
   }
 
+  void _resetLiveTrackingState() {
+    liveDriverLat.value = null;
+    liveDriverLng.value = null;
+    liveDriverHeading.value = 0.0;
+    liveRemainingDistanceKm.value = null;
+    liveDistanceMeters.value = null;
+    liveEtaMinutes.value = null;
+    isDriverArrivedNearby.value = false;
+  }
+
   void _bindSocketListeners() {
     _socketService.onRideAccepted = (data) {
       try {
         final ride = PassengerActiveRideModel.fromJson(data);
+        _resetLiveTrackingState();
         pendingRequest.value = null;
         activeRide.value = ride;
         _socketService.joinRideRoom(ride.rideId);
@@ -486,11 +698,15 @@ class PassengerRideController extends GetxController {
         if (activeRide.value?.rideId != updated.rideId) return;
 
         if (updated.rideStatus == RideStatusEnum.completed) {
+          _resetLiveTrackingState();
+          _socketService.clearActiveRideRoom();
           activeRide.value = null;
           pendingRequest.value = null;
           unawaited(_authController.refreshProfile());
           Get.off(() => RateDriverScreen(completedRide: updated));
         } else if (updated.rideStatus == RideStatusEnum.cancelled) {
+          _resetLiveTrackingState();
+          _socketService.clearActiveRideRoom();
           activeRide.value = null;
           pendingRequest.value = null;
           _showInfo('تم إلغاء الرحلة');
@@ -498,9 +714,11 @@ class PassengerRideController extends GetxController {
         } else {
           activeRide.value = updated;
           if (updated.rideStatus == RideStatusEnum.arriving) {
+            isDriverArrivedNearby.value = true;
             HapticFeedback.heavyImpact();
             _showInfo('الكابتن وصل إلى نقطة الانطلاق بانتظارك!');
           } else if (updated.rideStatus == RideStatusEnum.inProgress) {
+            isDriverArrivedNearby.value = false;
             _showSuccess('بدأت الرحلة — نتمنى لك رحلة سعيدة!');
           }
         }
@@ -517,13 +735,30 @@ class PassengerRideController extends GetxController {
       if (data['heading'] is num) {
         liveDriverHeading.value = (data['heading'] as num).toDouble();
       }
-      if (data['remaining_distance_km'] is num) {
-        liveRemainingDistanceKm.value = (data['remaining_distance_km'] as num)
-            .toDouble();
+      final distKm = data['distance_km'] ?? data['remaining_distance_km'];
+      if (distKm is num) {
+        liveRemainingDistanceKm.value = distKm.toDouble();
+      }
+      final distM = data['distance_meters'] ?? data['remaining_distance_meters'];
+      if (distM is num) {
+        liveDistanceMeters.value = distM.toInt();
+        if (distM <= 50 &&
+            activeRide.value?.rideStatus != RideStatusEnum.inProgress) {
+          isDriverArrivedNearby.value = true;
+        }
       }
       if (data['eta_minutes'] is num) {
         liveEtaMinutes.value = (data['eta_minutes'] as num).toInt();
       }
+    };
+
+    _socketService.onDriverArrivedNearby = (data) {
+      isDriverArrivedNearby.value = true;
+      HapticFeedback.heavyImpact();
+      final msg =
+          (data['message'] ?? 'السائق وصل إلى موقعك تقريباً (أقل من 50 متراً)!')
+              .toString();
+      _showSuccess(msg);
     };
 
     _socketService.onDriverNearPickup = (data) {

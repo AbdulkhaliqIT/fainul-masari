@@ -49,21 +49,26 @@ const getDriverWalletSummary = async (driverId) => {
   const startOfWeek = new Date(startOfToday.getTime() - 6 * 24 * 60 * 60 * 1000);
 
   let totalGross = 0;
-  let todayGross = 0;
-  let weekGross = 0;
   let totalCommission = 0;
+  let netEarningsTotal = 0;
+  let netEarningsToday = 0;
+  let netEarningsWeek = 0;
 
   const transactions = [];
+  const commissionPercent = Math.round(commissionRate * 100);
 
   for (const row of ridesRes.rows) {
-    const fare = Number(row.final_fare || 0);
-    const commission = Number((fare * commissionRate).toFixed(2));
+    // حساب دقيق بالريال اليمني دون أي فرق تقريب: صافي الربح = الأجرة المحصّلة - عمولة المنصة
+    const fare = Math.round(Number(row.final_fare || 0));
+    const commission = Math.round(fare * commissionRate);
+    const netProfit = fare - commission;
     const completedAt = row.completed_at ? new Date(row.completed_at) : now;
 
     totalGross += fare;
     totalCommission += commission;
-    if (completedAt >= startOfToday) todayGross += fare;
-    if (completedAt >= startOfWeek) weekGross += fare;
+    netEarningsTotal += netProfit;
+    if (completedAt >= startOfToday) netEarningsToday += netProfit;
+    if (completedAt >= startOfWeek) netEarningsWeek += netProfit;
 
     transactions.push({
       transaction_id: `ride-cash-${row.ride_id}`,
@@ -71,8 +76,11 @@ const getDriverWalletSummary = async (driverId) => {
       type: 'cash_collection',
       type_label: 'تحصيل نقدي لرحلة',
       amount: fare,
+      gross_fare: fare,
+      commission_amount: commission,
+      net_profit: netProfit,
       direction: 'credit',
-      description: `رحلة #${row.ride_id} (${row.passenger_name}) — ${row.pickup_address} ← ${row.dropoff_address}`,
+      description: `رحلة #${row.ride_id} (${row.passenger_name}) — إجمالي الأجرة: ${fare} ر.ي • عمولة (${commissionPercent}%): -${commission} ر.ي • صافي ربحك: ${netProfit} ر.ي`,
       created_at: row.completed_at
     });
 
@@ -81,10 +89,13 @@ const getDriverWalletSummary = async (driverId) => {
         transaction_id: `ride-comm-${row.ride_id}`,
         ride_id: Number(row.ride_id),
         type: 'platform_commission',
-        type_label: 'خصم عمولة المنصة',
+        type_label: `خصم عمولة المنصة (${commissionPercent}%)`,
         amount: -commission,
+        gross_fare: fare,
+        commission_amount: commission,
+        net_profit: netProfit,
         direction: 'debit',
-        description: `عمولة المنصة (${Math.round(commissionRate * 100)}%) للرحلة #${row.ride_id}`,
+        description: `عمولة المنصة للرحلة #${row.ride_id} • صافي الربح المضاف للرصيد: ${netProfit} ر.ي`,
         created_at: row.completed_at
       });
     }
@@ -93,13 +104,14 @@ const getDriverWalletSummary = async (driverId) => {
   const extraTransfers = walletChangeTransfers.get(numericDriverId) || [];
   let totalChangeTransferred = 0;
   for (const tr of extraTransfers) {
-    totalChangeTransferred += tr.amount;
+    const trAmount = Math.round(Number(tr.amount || 0));
+    totalChangeTransferred += trAmount;
     transactions.push({
       transaction_id: tr.transaction_id,
       ride_id: tr.ride_id,
       type: 'passenger_change_deposit',
       type_label: 'إيداع فكة في محفظة الراكب',
-      amount: -tr.amount,
+      amount: -trAmount,
       direction: 'debit',
       description: tr.description,
       created_at: tr.created_at
@@ -108,22 +120,19 @@ const getDriverWalletSummary = async (driverId) => {
 
   transactions.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-  const netEarningsTotal = Number((totalGross - totalCommission).toFixed(2));
-  const netEarningsToday = Number((todayGross * (1 - commissionRate)).toFixed(2));
-  const netEarningsWeek = Number((weekGross * (1 - commissionRate)).toFixed(2));
-  const currentBalance = Number((netEarningsTotal - totalChangeTransferred).toFixed(2));
+  const currentBalance = netEarningsTotal - totalChangeTransferred;
 
   return {
     currency: 'YER',
     current_balance: currentBalance,
-    platform_commission_percent: Math.round(commissionRate * 100),
+    platform_commission_percent: commissionPercent,
     total_completed_rides: ridesRes.rows.length,
     earnings: {
       today: netEarningsToday,
       week: netEarningsWeek,
       total: netEarningsTotal,
-      gross_total: Number(totalGross.toFixed(2)),
-      commission_total: Number(totalCommission.toFixed(2))
+      gross_total: totalGross,
+      commission_total: totalCommission
     },
     transactions
   };

@@ -95,22 +95,24 @@ class PassengerHomeScreen extends StatelessWidget {
                 const SizedBox(height: 12),
               ],
 
+              // 0. مربع البحث السريع عن أي حي أو معلم في مدينة إب
+              _IbbPlaceSearchBox(rideCtrl: rideCtrl),
+              const SizedBox(height: 10),
+
               // 1. الخريطة التفاعلية لمدينة إب
               IbbInteractiveMap(
-                centerLatitude: rideCtrl.selectionMode.value == 'pickup'
-                    ? rideCtrl.pickupLat.value
-                    : (rideCtrl.dropoffLat.value ?? rideCtrl.pickupLat.value),
-                centerLongitude: rideCtrl.selectionMode.value == 'pickup'
-                    ? rideCtrl.pickupLng.value
-                    : (rideCtrl.dropoffLng.value ?? rideCtrl.pickupLng.value),
+                centerLatitude: rideCtrl.focusLat.value,
+                centerLongitude: rideCtrl.focusLng.value,
                 pickupLatitude: rideCtrl.pickupLat.value,
                 pickupLongitude: rideCtrl.pickupLng.value,
                 dropoffLatitude: rideCtrl.dropoffLat.value,
                 dropoffLongitude: rideCtrl.dropoffLng.value,
                 onlineDrivers: rideCtrl.onlineDrivers.toList(),
                 topPlaceLabel: rideCtrl.selectionMode.value == 'pickup'
-                    ? 'وضع تحديد الانطلاق (الدبوس الأخضر) — انقر على الخريطة'
-                    : 'وضع تحديد الوجهة (الدبوس البرتقالي) — انقر على الخريطة',
+                    ? 'الانطلاق: ${rideCtrl.pickupAddress.value}'
+                    : rideCtrl.dropoffAddress.value.isNotEmpty
+                        ? 'الوجهة: ${rideCtrl.dropoffAddress.value}'
+                        : 'انقر على الخريطة لتحديد الوجهة',
                 topLabelColor: rideCtrl.selectionMode.value == 'pickup'
                     ? const Color(0xFF059669)
                     : const Color(0xFFEA580C),
@@ -119,9 +121,15 @@ class PassengerHomeScreen extends StatelessWidget {
                     : Icons.location_on_rounded,
                 bottomHudText: estimate != null
                     ? '${estimate.distanceKm.toStringAsFixed(1)} كم • ${estimate.durationMinutes} دقيقة • ${estimate.estimatedFare.toStringAsFixed(0)} ريال'
-                    : 'اختر وجهتك على خريطة إب لعرض السعر التقديري',
+                    : 'انقر على أي شارع في إب أو اسحب الخريطة لتحديد الوجهة',
+                cameraMoveTrigger: rideCtrl.cameraRecenterTrigger.value,
+                showCenterPinSelector: true,
+                onTapTopLabel: rideCtrl.toggleSelectionMode,
                 onTapMap: rideCtrl.onMapTapped,
-                onRecenter: rideCtrl.detectCurrentLocationAsPickup,
+                onPickupDragged: rideCtrl.updatePickupCoords,
+                onDropoffDragged: rideCtrl.updateDropoffCoords,
+                onRecenter: () =>
+                    rideCtrl.detectCurrentLocationAsPickup(forceManual: true),
               ),
               const SizedBox(height: 12),
 
@@ -197,31 +205,110 @@ class PassengerHomeScreen extends StatelessWidget {
                       value: rideCtrl.pickupAddress.value,
                       selected: rideCtrl.selectionMode.value == 'pickup',
                       onTap: () => rideCtrl.selectionMode.value = 'pickup',
-                      trailing: IconButton(
-                        tooltip: 'تحديد موقعي الحالي عبر GPS',
-                        onPressed: rideCtrl.detectCurrentLocationAsPickup,
-                        icon: const Icon(
-                          Icons.my_location_rounded,
-                          color: Color(0xFF059669),
-                          size: 20,
-                        ),
-                        style: IconButton.styleFrom(
-                          backgroundColor: const Color(0xFFD1FAE5),
-                          padding: const EdgeInsets.all(6),
-                          minimumSize: const Size(34, 34),
-                        ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'البحث عن نقطة انطلاق',
+                            onPressed: () {
+                              rideCtrl.selectionMode.value = 'pickup';
+                              _openPlaceSearchSheet(
+                                context,
+                                rideCtrl,
+                                isPickup: true,
+                              );
+                            },
+                            icon: const Icon(
+                              Icons.search_rounded,
+                              color: Color(0xFF059669),
+                              size: 19,
+                            ),
+                            style: IconButton.styleFrom(
+                              backgroundColor: const Color(0xFFECFDF5),
+                              padding: const EdgeInsets.all(6),
+                              minimumSize: const Size(34, 34),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: 'تحديد موقعي الحالي عبر GPS',
+                            onPressed: () => rideCtrl
+                                .detectCurrentLocationAsPickup(forceManual: true),
+                            icon: const Icon(
+                              Icons.my_location_rounded,
+                              color: Color(0xFF059669),
+                              size: 19,
+                            ),
+                            style: IconButton.styleFrom(
+                              backgroundColor: const Color(0xFFD1FAE5),
+                              padding: const EdgeInsets.all(6),
+                              minimumSize: const Size(34, 34),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        const Expanded(child: Divider(height: 1)),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: TextButton.icon(
+                            onPressed: rideCtrl.swapPickupAndDropoff,
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFF0F766E),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: const Icon(Icons.swap_vert_rounded, size: 18),
+                            label: const Text(
+                              'تبديل الانطلاق والوجهة',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const Expanded(child: Divider(height: 1)),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
                     _LocationSelectRow(
                       icon: Icons.location_on_rounded,
                       color: const Color(0xFFEA580C),
                       label: 'الوجهة المطلوبة (الدبوس البرتقالي)',
                       value: rideCtrl.dropoffAddress.value.isNotEmpty
                           ? rideCtrl.dropoffAddress.value
-                          : 'انقر على الخريطة لتحديد الوجهة',
+                          : 'انقر على الخريطة أو ابحث لتحديد الوجهة',
                       selected: rideCtrl.selectionMode.value == 'dropoff',
                       onTap: () => rideCtrl.selectionMode.value = 'dropoff',
+                      trailing: IconButton(
+                        tooltip: 'البحث عن وجهة',
+                        onPressed: () {
+                          rideCtrl.selectionMode.value = 'dropoff';
+                          _openPlaceSearchSheet(
+                            context,
+                            rideCtrl,
+                            isPickup: false,
+                          );
+                        },
+                        icon: const Icon(
+                          Icons.search_rounded,
+                          color: Color(0xFFEA580C),
+                          size: 19,
+                        ),
+                        style: IconButton.styleFrom(
+                          backgroundColor: const Color(0xFFFFF7ED),
+                          padding: const EdgeInsets.all(6),
+                          minimumSize: const Size(34, 34),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -412,7 +499,10 @@ class PassengerHomeScreen extends StatelessWidget {
                 ),
 
               FilledButton.icon(
-                onPressed: rideCtrl.isRequestingRide.value || rideCtrl.isEstimating.value
+                onPressed: (rideCtrl.isRequestingRide.value ||
+                        rideCtrl.isEstimating.value ||
+                        rideCtrl.isResolvingPickup.value ||
+                        rideCtrl.isResolvingDropoff.value)
                     ? null
                     : rideCtrl.confirmAndRequestRide,
                 style: FilledButton.styleFrom(
@@ -465,6 +555,240 @@ class PassengerHomeScreen extends StatelessWidget {
     if (time == null) return;
     rideCtrl.scheduledDateTime.value =
         DateTime(date.year, date.month, date.day, time.hour, time.minute);
+  }
+
+  /// نافذة بحث ذكية لاختيار أي معلم أو مطعم أو جامعة في مدينة إب للانطلاق أو الوجهة
+  void _openPlaceSearchSheet(
+    BuildContext context,
+    PassengerRideController rideCtrl, {
+    required bool isPickup,
+  }) {
+    final ctrl = TextEditingController();
+    rideCtrl.searchQuery.value = '';
+    rideCtrl.searchResults.clear();
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final accent =
+            isPickup ? const Color(0xFF059669) : const Color(0xFFEA580C);
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+          ),
+          child: SizedBox(
+            height: 400,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  isPickup
+                      ? 'ابحث عن نقطة الانطلاق في إب'
+                      : 'ابحث عن الوجهة المطلوبة في إب',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  onChanged: rideCtrl.searchIbbPlaces,
+                  decoration: InputDecoration(
+                    hintText: 'اكتب مثلاً: جامعة إب، مطعم عبده علي، شارع تعز...',
+                    prefixIcon: Icon(Icons.search_rounded, color: accent),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: Obx(() {
+                    final list = rideCtrl.filteredLocations;
+                    if (rideCtrl.isSearchingPlaces.value && list.isEmpty) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    if (list.isEmpty) {
+                      return const Center(
+                        child: Text(
+                          'لم يتم العثور على نتائج مطابقة في إب',
+                          style: TextStyle(color: Color(0xFF64748B)),
+                        ),
+                      );
+                    }
+                    return ListView.separated(
+                      itemCount: list.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (_, idx) {
+                        final loc = list[idx];
+                        return ListTile(
+                          leading: Icon(
+                            isPickup
+                                ? Icons.trip_origin_rounded
+                                : Icons.location_on_rounded,
+                            color: accent,
+                          ),
+                          title: Text(
+                            loc.title,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          subtitle: Text(
+                            loc.addressText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () {
+                            Navigator.of(ctx).pop();
+                            rideCtrl.selectReferenceLocation(
+                              loc,
+                              targetMode: isPickup ? 'pickup' : 'dropoff',
+                            );
+                          },
+                        );
+                      },
+                    );
+                  }),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ).whenComplete(ctrl.dispose);
+  }
+}
+
+class _IbbPlaceSearchBox extends StatefulWidget {
+  final PassengerRideController rideCtrl;
+
+  const _IbbPlaceSearchBox({required this.rideCtrl});
+
+  @override
+  State<_IbbPlaceSearchBox> createState() => _IbbPlaceSearchBoxState();
+}
+
+class _IbbPlaceSearchBoxState extends State<_IbbPlaceSearchBox> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final isPickup = widget.rideCtrl.selectionMode.value == 'pickup';
+      final query = widget.rideCtrl.searchQuery.value.trim();
+      final matches = query.isNotEmpty
+          ? widget.rideCtrl.filteredLocations.take(5).toList()
+          : const [];
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _searchCtrl,
+            onChanged: widget.rideCtrl.searchIbbPlaces,
+            decoration: InputDecoration(
+              hintText: isPickup
+                  ? 'ابحث عن حي أو معلم لنقطة الانطلاق في إب...'
+                  : 'ابحث عن حي أو معلم للوجهة في إب (مثلاً: جامعة إب، شارع تعز)...',
+              hintStyle: const TextStyle(fontSize: 13),
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                color: isPickup
+                    ? const Color(0xFF059669)
+                    : const Color(0xFFEA580C),
+              ),
+              suffixIcon: query.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        widget.rideCtrl.searchQuery.value = '';
+                      },
+                    )
+                  : null,
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+            ),
+          ),
+          if (matches.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(top: 6),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFCBD5E1)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 8,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Column(
+                children: matches.map((loc) {
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      isPickup
+                          ? Icons.trip_origin_rounded
+                          : Icons.location_on_rounded,
+                      color: isPickup
+                          ? const Color(0xFF059669)
+                          : const Color(0xFFEA580C),
+                      size: 20,
+                    ),
+                    title: Text(
+                      loc.title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      loc.addressText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    onTap: () {
+                      _searchCtrl.clear();
+                      FocusScope.of(context).unfocus();
+                      widget.rideCtrl.selectReferenceLocation(loc);
+                    },
+                  );
+                }).toList(),
+              ),
+            ),
+        ],
+      );
+    });
   }
 }
 

@@ -3,6 +3,7 @@ const { calculateHaversineDistanceKm, estimateDurationMinutes } = require('../ut
 const { NOTIFICATION_TYPE, RIDE_STATUS } = require('../constants/enums');
 
 const PROXIMITY_THRESHOLD_METERS = 200;
+const ARRIVAL_NEARBY_THRESHOLD_METERS = 50;
 
 // منع تكرار نفس تنبيه الاقتراب لنفس الرحلة والمرحلة (rideId:pickup أو rideId:dropoff)
 const dispatchedProximityAlerts = new Set();
@@ -81,7 +82,8 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
     };
 
     if (io) {
-      io.to(`ride:${ride.ride_id}`)
+      io.to(`ride_${ride.ride_id}`)
+        .to(`ride:${ride.ride_id}`)
         .to(`user:${ride.passenger_id}`)
         .to(`user:${ride.driver_id}`)
         .to('admin:live-map')
@@ -117,12 +119,54 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
     }
   }
 
+  // تنبيه الوصول الفوري عند اقتراب السائق أقل من 50 متراً من نقطة انطلاق العميل
+  const arrivalKey = `${ride.ride_id}:arrived_50m`;
+  if (
+    isPickupStage &&
+    distanceMeters <= ARRIVAL_NEARBY_THRESHOLD_METERS &&
+    !dispatchedProximityAlerts.has(arrivalKey)
+  ) {
+    dispatchedProximityAlerts.add(arrivalKey);
+    const arrivalPayload = {
+      ride_id: Number(ride.ride_id),
+      driver_id: Number(ride.driver_id),
+      passenger_id: Number(ride.passenger_id),
+      distance_meters: distanceMeters,
+      eta_minutes: 0,
+      message: 'السائق وصل إلى موقعك تقريباً (أقل من 50 متراً)!',
+      timestamp: new Date().toISOString()
+    };
+    if (io) {
+      io.to(`ride_${ride.ride_id}`)
+        .to(`ride:${ride.ride_id}`)
+        .to(`user:${ride.passenger_id}`)
+        .emit('driver_arrived_nearby', arrivalPayload);
+    }
+    try {
+      await db.query(
+        `
+        INSERT INTO notifications (user_id, ride_id, title, message, notification_type, data)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+        `,
+        [
+          Number(ride.passenger_id),
+          Number(ride.ride_id),
+          'السائق وصل عند نقطتك!',
+          arrivalPayload.message,
+          NOTIFICATION_TYPE.TRIP_UPDATE,
+          JSON.stringify({ event: 'driver_arrived_nearby', distance_meters: distanceMeters })
+        ]
+      );
+    } catch (_) {}
+  }
+
   return {
     target_type: targetType,
     distance_km: distanceKm,
     distance_meters: distanceMeters,
     eta_minutes: etaMinutes,
     is_near: distanceMeters <= PROXIMITY_THRESHOLD_METERS,
+    is_arrived_nearby: isPickupStage && distanceMeters <= ARRIVAL_NEARBY_THRESHOLD_METERS,
     alert_dispatched: alertDispatched
   };
 };
