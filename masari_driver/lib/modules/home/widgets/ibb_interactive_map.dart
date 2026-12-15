@@ -66,7 +66,7 @@ class OnlineDriverPin {
   }
 }
 
-enum _MapTileStyle { googleHybridAr, googleStreetsAr }
+enum _MapTileStyle { satellite, streets }
 
 enum _MapThemeMode { auto, night, day }
 
@@ -127,8 +127,21 @@ class IbbInteractiveMap extends StatefulWidget {
 class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
   final MapController _mapController = MapController();
 
-  // القمر الصناعي الهجين العربي كخريطة افتراضية (المباني الحقيقية + أسماء الشوارع العربية)
-  _MapTileStyle _tileStyle = _MapTileStyle.googleHybridAr;
+  static const _streetTileUrl = String.fromEnvironment(
+    'MASARI_TILE_URL',
+    defaultValue: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  );
+  static const _satelliteTileUrl = String.fromEnvironment('MASARI_SATELLITE_TILE_URL');
+  static const _satelliteAttribution = String.fromEnvironment('MASARI_SATELLITE_ATTRIBUTION');
+  static const _hasSatellite = _satelliteTileUrl != '' && _satelliteAttribution != '';
+  _MapTileStyle _tileStyle = _MapTileStyle.streets;
+  bool _tileError = false;
+  int _tileRevision = 0;
+
+  void _retryTiles() => setState(() {
+    _tileError = false;
+    _tileRevision++;
+  });
   _MapThemeMode _themeMode = _MapThemeMode.auto;
   double _currentZoom = 17.0;
 
@@ -251,9 +264,11 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
 
   void _toggleMapStyle() {
     setState(() {
-      _tileStyle = _tileStyle == _MapTileStyle.googleHybridAr
-          ? _MapTileStyle.googleStreetsAr
-          : _MapTileStyle.googleHybridAr;
+      _tileStyle = _tileStyle == _MapTileStyle.satellite
+          ? _MapTileStyle.streets
+          : _MapTileStyle.satellite;
+      _tileError = false;
+      _tileRevision++;
     });
   }
 
@@ -310,12 +325,12 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
     );
   }
 
-  String get _tileUrl => _tileStyle == _MapTileStyle.googleHybridAr
-      ? 'https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}'
-      : 'https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}';
+  bool get _isSatellite => _tileStyle == _MapTileStyle.satellite;
+  String get _tileUrl => _isSatellite ? _satelliteTileUrl : _streetTileUrl;
 
   @override
   Widget build(BuildContext context) {
+    final tileRevision = _tileRevision;
     final driverPoint = LatLng(widget.latitude, widget.longitude);
     final pickupPoint =
         (widget.pickupLatitude != null && widget.pickupLongitude != null)
@@ -560,29 +575,36 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                 ),
                 children: [
                   TileLayer(
-                    key: ValueKey('$_tileStyle-$_isNightActive'),
+                    key: ValueKey('$_tileStyle-$_isNightActive-$tileRevision'),
                     urlTemplate: _tileUrl,
                     userAgentPackageName: 'com.masari.driver',
-                    maxNativeZoom: 21,
+                    maxNativeZoom: _isSatellite ? 21 : 19,
                     maxZoom: 21.0,
                     tileDimension: 256,
                     tileBuilder: _isNightActive
                         ? (context, tileWidget, tile) => ColorFiltered(
                             colorFilter:
-                                _tileStyle == _MapTileStyle.googleHybridAr
+                                _tileStyle == _MapTileStyle.satellite
                                 ? _satelliteNightFilter
                                 : _streetsNightFilter,
                             child: tileWidget,
                           )
                         : null,
-                    errorTileCallback: (tile, error, stackTrace) {
-                      debugPrint(
-                        'Map tile error (${tile.coordinates}) [$_tileUrl]: $error',
-                      );
+                    errorTileCallback: (_, _, _) {
+                      if (_tileError) return;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && tileRevision == _tileRevision && !_tileError) {
+                          setState(() => _tileError = true);
+                        }
+                      });
                     },
                   ),
                   if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
                   MarkerLayer(markers: markers),
+                  SimpleAttributionWidget(
+                    alignment: Alignment.bottomLeft,
+                    source: Text(_isSatellite ? _satelliteAttribution : 'OpenStreetMap contributors'),
+                  ),
                 ],
               ),
             ),
@@ -656,12 +678,12 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                     onTap: _recenterOnDriver,
                   ),
                   const SizedBox(height: 6),
-                  _MapControlButton(
+                  if (_hasSatellite) _MapControlButton(
                     icon: Icons.layers_outlined,
-                    tooltip: _tileStyle == _MapTileStyle.googleHybridAr
+                    tooltip: _tileStyle == _MapTileStyle.satellite
                         ? 'التبديل إلى خريطة الشوارع العادية'
                         : 'التبديل إلى القمر الصناعي الهجين',
-                    active: _tileStyle == _MapTileStyle.googleHybridAr,
+                    active: _tileStyle == _MapTileStyle.satellite,
                     onTap: _toggleMapStyle,
                   ),
                   const SizedBox(height: 6),
@@ -699,6 +721,19 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
             ),
 
             // العداد الحي للمسافة والـ ETA أثناء الرحلة
+            if (_tileError)
+              Positioned(
+                left: 54, right: 12, top: 60,
+                child: Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  child: TextButton.icon(
+                    onPressed: _retryTiles,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('تعذّر تحميل الخريطة. إعادة المحاولة'),
+                  ),
+                ),
+              ),
             if (widget.remainingDistanceText != null)
               Positioned(
                 bottom: 10,

@@ -38,14 +38,11 @@ driverExtrasRouter.get(
 const notificationsRouter = express.Router();
 
 notificationsRouter.get('/', authenticate, driverExtrasController.listNotifications);
-notificationsRouter.patch('/read-all', authenticate, driverExtrasController.markAllNotificationsRead);
-notificationsRouter.patch('/:id/read', authenticate, driverExtrasController.markNotificationRead);
 
 // مسارات الشكاوى والدعم الفني (/api/v1/complaints/*)
 const complaintsRouter = express.Router();
 
 complaintsRouter.get('/', authenticate, driverExtrasController.listComplaints);
-complaintsRouter.post('/', authenticate, driverExtrasController.createComplaint);
 
 // مسارات محفظة وتقييمات ومكافآت الراكب (/api/v1/passengers/*)
 const passengerExtrasRouter = express.Router();
@@ -71,18 +68,9 @@ passengerExtrasRouter.get(
   driverExtrasController.getPassengerRatings
 );
 
-// مسارات أرقام الطوارئ والمفقودات والاستغاثة
-const safetyExtrasRouter = express.Router();
-
-safetyExtrasRouter.get('/emergency-contacts', driverExtrasController.listEmergencyContacts);
-safetyExtrasRouter.get('/lost-items', authenticate, driverExtrasController.listLostItems);
-safetyExtrasRouter.post('/lost-items', authenticate, driverExtrasController.createLostItem);
-safetyExtrasRouter.post('/sos', authenticate, driverExtrasController.createSosAlert);
-
 module.exports = {
   driverExtrasRouter,
   notificationsRouter,
   complaintsRouter,
-  passengerExtrasRouter,
-  safetyExtrasRouter
+  passengerExtrasRouter
 };

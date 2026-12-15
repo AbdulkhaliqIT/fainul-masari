@@ -1,10 +1,11 @@
 import React from 'react';
-import {Badge, Button, Card, Filters, Pagination, Private, Status, Table, Tabs, Title, date, note, select, useAction, useList, useUI} from './shared';
+import {Badge, Button, Card, Filters, Pagination, Private, Status, Table, Tabs, Title, date, note, select, useAction, useList, useLiveReload, useUI} from './shared';
 import {useRideDetails} from './rides';
 import ComplaintDecision, {complaintStatuses} from './complaint-decision';
 
 function Sos() {
   const list = useList('/admin/sos'), act = useAction(), showRide = useRideDetails();
+  useLiveReload(list.reload, 'masari:sos:alert', 'masari:sos:updated');
   return <Card><Filters list={list} fields={[select('status','حالة النداء',{'':'الكل',active:'نشط',acknowledged:'تمت الاستجابة',resolved:'تم الحل',false_alarm:'إنذار خاطئ'})]}/><Status resource={list}/>
     <Table id="sos-table-body" rowKey="sos_id" rows={list.rows} columns={[
       ['النداء','sos_id'],['الرحلة',s => <Button onClick={() => showRide(s.ride_id)}>#{s.ride_id}</Button>],

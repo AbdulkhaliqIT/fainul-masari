@@ -4,14 +4,8 @@ const { PERMISSIONS } = require('../constants/permissions');
 const { logAdminAction } = require('./audit.service');
 const { getIo } = require('../sockets');
 
-// بيانات إضافية اختيارية لجهات اتصال الطوارئ المضافة من المستخدمين (is_primary, relationship, ownerId)
-const emergencyContactMeta = new Map();
-
-const emitSocketSafe = (room, event, data) => {
-  const io = getIo();
-  if (io) {
-    io.to(room).emit(event, data);
-  }
+const emitSosAlert = (event, alert) => {
+  getIo()?.to('admin:sos').to(`user:${alert.triggered_by}`).emit(event, alert);
 };
 
 const formatRatingRow = (row, extra = {}) => ({
@@ -90,22 +84,18 @@ const formatSosRow = (row, extra = {}) => ({
   ...extra
 });
 
-const formatEmergencyContactRow = (row) => {
-  const id = Number(row.contact_id);
-  const meta = emergencyContactMeta.get(id) || {};
-  return {
-    contact_id: id,
+const formatEmergencyContactRow = (row) => ({
+    contact_id: Number(row.contact_id),
     service_name: row.service_name,
     contact_name: row.service_name,
     phone_number: row.phone_number,
     phone: row.phone_number,
     city: row.city,
-    relationship: meta.relationship || null,
-    is_primary: Boolean(meta.is_primary),
+    relationship: row.relationship,
+    is_primary: row.is_primary,
     is_active: Boolean(row.is_active),
     created_at: row.created_at
-  };
-};
+});
 
 // ============================================================================
 // أولاً: خدمات التقييمات (ratings + مشغلات PostgreSQL)
@@ -441,7 +431,10 @@ const reportLostItem = async (actorUser, payload) => {
       const userRes = await client.query('SELECT phone FROM users WHERE user_id = $1', [
         actorUser.userId
       ]);
-      contactPhone = userRes.rows[0]?.phone || '770000000';
+      contactPhone = userRes.rows[0]?.phone;
+      if (!contactPhone) {
+        throw new AppError('يرجى تحديد رقم هاتف للتواصل', 400, 'CONTACT_PHONE_REQUIRED');
+      }
     }
 
     const { rows } = await client.query(
@@ -616,8 +609,8 @@ const triggerSosAlert = async (actorUser, payload) => {
     ''
   ).trim() || null;
 
-  return db.withTransaction(async (client) => {
-    const rideRes = await client.query('SELECT * FROM rides WHERE ride_id = $1', [rideId]);
+  const { alert, contacts } = await db.withTransaction(async (client) => {
+    const rideRes = await client.query('SELECT ride_id FROM rides WHERE ride_id = $1 FOR SHARE', [rideId]);
     if (rideRes.rows.length === 0) {
       throw new AppError('الرحلة غير موجودة', 404, 'RIDE_NOT_FOUND');
     }
@@ -629,19 +622,10 @@ const triggerSosAlert = async (actorUser, payload) => {
       [rideId, actorUser.userId, latitude, longitude, notes]
     );
 
-    const contactsRes = await client.query(
-      'SELECT * FROM emergency_contacts WHERE is_active = TRUE ORDER BY contact_id ASC'
-    );
-
-    const formattedAlert = formatSosRow(rows[0], {
-      emergency_contacts: contactsRes.rows.map(formatEmergencyContactRow)
-    });
-
-    emitSocketSafe('admin:live-map', 'sos:alert:new', formattedAlert);
-    emitSocketSafe(`ride:${rideId}`, 'sos:alert:new', formattedAlert);
-
-    return formattedAlert;
+    return { alert: formatSosRow(rows[0]), contacts: await listEmergencyContacts(actorUser.userId, client) };
   });
+  emitSosAlert('sos:alert:new', alert);
+  return { ...alert, emergency_contacts: contacts };
 };
 
 const listMySosAlerts = async (actorUser) => {
@@ -710,7 +694,7 @@ const updateSosAlertStatus = async (adminId, sosId, payload, req) => {
   const rawNotes =
     payload.response_notes !== undefined ? payload.response_notes : payload.resolution_notes;
 
-  return db.withTransaction(async (client) => {
+  const { updated, changed } = await db.withTransaction(async (client) => {
     const existingRes = await client.query(
       'SELECT * FROM sos_alerts WHERE sos_id = $1 FOR UPDATE',
       [sosId]
@@ -724,6 +708,9 @@ const updateSosAlertStatus = async (adminId, sosId, payload, req) => {
 
     const responseNotes =
       rawNotes !== undefined && rawNotes !== null ? rawNotes.trim() : oldRow.response_notes;
+    if (oldRow.status === dbStatus && oldRow.response_notes === responseNotes) {
+      return { updated: oldData, changed: false };
+    }
     const isResolved = dbStatus === 'resolved' || dbStatus === 'false_alarm';
     const resolvedAt = isResolved ? new Date().toISOString() : oldRow.resolved_at;
 
@@ -755,154 +742,101 @@ const updateSosAlertStatus = async (adminId, sosId, payload, req) => {
       client
     );
 
-    emitSocketSafe('admin:live-map', 'sos:alert:updated', newData);
-    emitSocketSafe(`ride:${oldRow.ride_id}`, 'sos:alert:updated', newData);
-
-    return newData;
+    const statusLabel = {
+      active: 'نشط',
+      acknowledged: 'تمت الاستجابة',
+      resolved: 'تم الحل',
+      false_alarm: 'إنذار خاطئ'
+    }[dbStatus];
+    await client.query(
+      `INSERT INTO notifications (user_id, ride_id, notification_type, title, message, data)
+       VALUES ($1, $2, 'system_alert', $3, $4, $5)`,
+      [newData.triggered_by, newData.ride_id, `تحديث نداء الاستغاثة #${sosId}`,
+        responseNotes ? `${statusLabel} — ${responseNotes}` : statusLabel,
+        { sos_id: Number(sosId), status: dbStatus }]
+    );
+    return { updated: newData, changed: true };
   });
+  if (changed) emitSosAlert('sos:alert:updated', updated);
+  return updated;
 };
 
 // ============================================================================
 // خامساً: خدمات أرقام وجهات اتصال الطوارئ (emergency_contacts)
 // ============================================================================
 
-const listEmergencyContacts = async () => {
-  const { rows } = await db.query(
-    'SELECT * FROM emergency_contacts WHERE is_active = TRUE ORDER BY contact_id ASC'
+const listEmergencyContacts = async (userId, executor = db) => {
+  const { rows } = await executor.query(
+    'SELECT * FROM emergency_contacts WHERE is_active AND (is_public OR owner_user_id = $1) ORDER BY contact_id',
+    [userId]
   );
   return rows.map(formatEmergencyContactRow);
 };
 
-const addEmergencyContact = async (userId, payload) => {
-  const serviceName = (
-    payload.service_name !== undefined ? payload.service_name : payload.contact_name
-  ).trim();
-  const phoneNumber = (
-    payload.phone_number !== undefined ? payload.phone_number : payload.phone
-  ).trim();
-  const city = payload.city ? payload.city.trim() : 'Ibb';
-  const isActive = payload.is_active !== undefined ? Boolean(payload.is_active) : true;
-  const isPrimary = payload.is_primary !== undefined ? Boolean(payload.is_primary) : false;
-  const relationship = payload.relationship ? payload.relationship.trim() : null;
+const lockContactOwner = (client, userId) =>
+  client.query('SELECT user_id FROM users WHERE user_id = $1 FOR UPDATE', [userId]);
 
-  return db.withTransaction(async (client) => {
-    let inserted;
-    try {
-      const { rows } = await client.query(
-        `INSERT INTO emergency_contacts (service_name, phone_number, city, is_active)
-         VALUES ($1, $2, $3, $4)
-         RETURNING *`,
-        [serviceName, phoneNumber, city, isActive]
-      );
-      inserted = rows[0];
-    } catch (err) {
-      if (err.code === '23505') {
-        throw new AppError(
-          'جهة الطوارئ مسجلة مسبقاً بنفس الاسم في نفس المدينة',
-          409,
-          'DUPLICATE_ENTRY'
-        );
-      }
-      throw err;
-    }
+const clearPrimaryContact = (client, userId) =>
+  client.query('UPDATE emergency_contacts SET is_primary = FALSE WHERE owner_user_id = $1 AND is_primary', [userId]);
 
-    const newId = Number(inserted.contact_id);
-    if (isPrimary) {
-      for (const [cid, meta] of emergencyContactMeta.entries()) {
-        if (meta.ownerId === userId) {
-          emergencyContactMeta.set(cid, { ...meta, is_primary: false });
-        }
-      }
-    }
+const addEmergencyContact = async (userId, payload) => db.withTransaction(async (client) => {
+  await lockContactOwner(client, userId);
+  if (payload.is_primary) await clearPrimaryContact(client, userId);
+  const { rows } = await client.query(
+    `INSERT INTO emergency_contacts
+       (owner_user_id, service_name, phone_number, city, is_active, is_primary, relationship)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING *`,
+    [
+      userId,
+      (payload.service_name ?? payload.contact_name).trim(),
+      (payload.phone_number ?? payload.phone).trim(),
+      payload.city?.trim() ?? 'Ibb',
+      payload.is_active ?? true,
+      payload.is_primary ?? false,
+      payload.relationship?.trim() || null
+    ]
+  );
+  return formatEmergencyContactRow(rows[0]);
+});
 
-    emergencyContactMeta.set(newId, {
-      ownerId: userId,
-      relationship,
-      is_primary: isPrimary
-    });
+const updateEmergencyContact = async (userId, contactId, payload) => db.withTransaction(async (client) => {
+  await lockContactOwner(client, userId);
+  const { rows: [contact] } = await client.query(
+    'SELECT * FROM emergency_contacts WHERE contact_id = $1 AND owner_user_id = $2',
+    [contactId, userId]
+  );
+  if (!contact) throw new AppError('جهة اتصال الطوارئ غير موجودة', 404, 'EMERGENCY_CONTACT_NOT_FOUND');
 
-    return formatEmergencyContactRow(inserted);
-  });
-};
+  if (payload.is_primary) await clearPrimaryContact(client, userId);
+  const { rows } = await client.query(
+    `UPDATE emergency_contacts
+     SET service_name = $1, phone_number = $2, city = $3, is_active = $4, is_primary = $5, relationship = $6
+     WHERE contact_id = $7 AND owner_user_id = $8
+     RETURNING *`,
+    [
+      (payload.service_name ?? payload.contact_name)?.trim() ?? contact.service_name,
+      (payload.phone_number ?? payload.phone)?.trim() ?? contact.phone_number,
+      payload.city?.trim() ?? contact.city,
+      payload.is_active ?? contact.is_active,
+      payload.is_primary ?? contact.is_primary,
+      payload.relationship === undefined ? contact.relationship : payload.relationship?.trim() || null,
+      contactId,
+      userId
+    ]
+  );
+  return formatEmergencyContactRow(rows[0]);
+});
 
-const updateEmergencyContact = async (userId, contactId, payload) => {
-  return db.withTransaction(async (client) => {
-    const existingRes = await client.query(
-      'SELECT * FROM emergency_contacts WHERE contact_id = $1 FOR UPDATE',
-      [contactId]
-    );
-    if (existingRes.rows.length === 0) {
-      throw new AppError('جهة اتصال الطوارئ غير موجودة', 404, 'EMERGENCY_CONTACT_NOT_FOUND');
-    }
-
-    const oldRow = existingRes.rows[0];
-    const rawName =
-      payload.service_name !== undefined ? payload.service_name : payload.contact_name;
-    const rawPhone =
-      payload.phone_number !== undefined ? payload.phone_number : payload.phone;
-
-    const nextName = rawName !== undefined ? rawName.trim() : oldRow.service_name;
-    const nextPhone = rawPhone !== undefined ? rawPhone.trim() : oldRow.phone_number;
-    const nextCity = payload.city !== undefined ? payload.city.trim() : oldRow.city;
-    const nextActive =
-      payload.is_active !== undefined ? Boolean(payload.is_active) : Boolean(oldRow.is_active);
-
-    const { rows } = await client.query(
-      `UPDATE emergency_contacts
-       SET service_name = $1,
-           phone_number = $2,
-           city = $3,
-           is_active = $4
-       WHERE contact_id = $5
-       RETURNING *`,
-      [nextName, nextPhone, nextCity, nextActive, contactId]
-    );
-
-    const currentMeta = emergencyContactMeta.get(Number(contactId)) || {
-      ownerId: userId,
-      relationship: null,
-      is_primary: false
-    };
-
-    const nextPrimary =
-      payload.is_primary !== undefined ? Boolean(payload.is_primary) : currentMeta.is_primary;
-    const nextRelationship =
-      payload.relationship !== undefined ? payload.relationship : currentMeta.relationship;
-
-    if (nextPrimary) {
-      for (const [cid, meta] of emergencyContactMeta.entries()) {
-        if (meta.ownerId === userId && cid !== Number(contactId)) {
-          emergencyContactMeta.set(cid, { ...meta, is_primary: false });
-        }
-      }
-    }
-
-    emergencyContactMeta.set(Number(contactId), {
-      ownerId: currentMeta.ownerId || userId,
-      relationship: nextRelationship,
-      is_primary: nextPrimary
-    });
-
-    return formatEmergencyContactRow(rows[0]);
-  });
-};
-
-const deleteEmergencyContact = async (userId, contactId) => {
-  return db.withTransaction(async (client) => {
-    const existingRes = await client.query(
-      'SELECT * FROM emergency_contacts WHERE contact_id = $1 FOR UPDATE',
-      [contactId]
-    );
-    if (existingRes.rows.length === 0) {
-      throw new AppError('جهة اتصال الطوارئ غير موجودة', 404, 'EMERGENCY_CONTACT_NOT_FOUND');
-    }
-
-    await client.query('DELETE FROM emergency_contacts WHERE contact_id = $1', [contactId]);
-    emergencyContactMeta.delete(Number(contactId));
-
-    return { contact_id: Number(contactId), deleted: true };
-  });
-};
+const deleteEmergencyContact = async (userId, contactId) => db.withTransaction(async (client) => {
+  await lockContactOwner(client, userId);
+  const { rowCount } = await client.query(
+    'DELETE FROM emergency_contacts WHERE contact_id = $1 AND owner_user_id = $2',
+    [contactId, userId]
+  );
+  if (!rowCount) throw new AppError('جهة اتصال الطوارئ غير موجودة', 404, 'EMERGENCY_CONTACT_NOT_FOUND');
+  return { contact_id: Number(contactId), deleted: true };
+});
 
 module.exports = {
   createRideRating,

@@ -11,6 +11,7 @@ const app = express();
 // 1. تفعيل وسائط الحماية وترويسات الأمان وتحليل البيانات
 app.disable('x-powered-by');
 app.use(helmet({
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],

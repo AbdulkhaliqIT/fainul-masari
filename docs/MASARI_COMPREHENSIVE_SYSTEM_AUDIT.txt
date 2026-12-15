@@ -1,0 +1,1301 @@
+================================================================================
+              مساري (Masari) — التقرير الشامل لتدقيق المنظومة بالكامل
+        Zero-Abbreviation Comprehensive System Audit & Graduation-Readiness Review
+================================================================================
+تاريخ التقرير      : 2026-12-13 (الأحد)
+النطاق             : قاعدة البيانات + الخادم الخلفي + تطبيق الراكب + تطبيق السائق + لوحة الإدارة + الترابط
+المسار             : docs/MASARI_COMPREHENSIVE_SYSTEM_AUDIT.txt
+المدقق             : وكيل هندسة ومراجعة كود (Principal Systems Architect & Full-Stack Auditor)
+المنهج             : قراءة الكود الفعلي فقط + تشغيل حي على قاعدة معزولة (PostgreSQL 18.3، منفذ 55441)
+
+--------------------------------------------------------------------------------
+0) المنهجية والأدلة وحدود التدقيق (Method & Evidence)
+--------------------------------------------------------------------------------
+أولاً: ما جرى فعلياً في هذه الجولة
+  [E1] جرد المستودع كاملاً: 303 ملفاً بالامتدادات المصدرية والتوثيقية (باستثناء
+       node_modules و.git و.build و.admin-review و.masari-local-run).
+  [E2] قراءة كاملة لوحدات قاعدة البيانات (database/schema.sql، 1295 سطراً،
+       والترحيلات الثلاثة)، ولملفات الخادم المنطقية كافة (routes, controllers,
+       services, middlewares, sockets, utils, validators, docs, tests).
+  [E3] قراءة وحدات المنطق في تطبيقي Flutter (main, network clients, socket
+       services, controllers, models, screens, services, utils) ولوحة الإدارة
+       (React: 14 ملفاً، إضافة إلى api.js و auth.js).
+  [E4] تشغيل PostgreSQL 18.3 المعزول على 55441، وإنشاء قاعدة جديدة تماماً
+       `audit_tests` من schema.sql ثم تطبيق الترحيلات الثلاثة بالترتيب.
+  [E5] تشغيل حزمة اختبارات الخادم الآلية كاملة على القاعدة الجديدة:
+       node --test --test-concurrency=1 tests/*.test.js
+       النتيجة الفعلية: 32 ناجحاً من 39 (7 إخفاقات) — التفاصيل في القسم 7.
+  [E6] استقصاء سلوك المسارات المكررة مباشرةً بطلبات HTTP فعلية
+       (.admin-review/probe-routes.cjs) لإثبات سبب الإخفاقات.
+
+ثانياً: ما لم يُثبت في هذه الجولة (وُثّق كحدود لا كنجاح)
+  - لم يُشغَّل تطبيق Flutter على جهاز/محاكي ولم يُستخدم GPS هاتف حقيقي؛
+    تحليل التطبيقين مبني على الكود ومسارات الشبكة والخرائط فيهما.
+  - لم تُعَد اختبارات الواجهة الإدارية في متصفح حقيقي هذه الجولة؛ التحليل
+    الإداري مبني على قراءة React كاملة ومطابقة كل نداء بمسار الخادم.
+  - ملف خطة مشروع التخرج PDF موجود (مشروع التخرج اخر اصدار212.pdf) لكن استخراج
+    نصّه العربي المضمّن لم يكن ممكناً بأدوات البيئة الحالية (لا Python ولا
+    pdftotext)، لذلك تعتمد مصفوفة RTM على قائمة المتطلبات المفصّلة الواردة في
+    تكليف التدقيق نفسه، مع الإبقاء على التعارض الموثّق بشأن التسعير (القسم 7).
+  - الأدلة القديمة في docs/admin-tests-*.txt تعود إلى تواريخ سابقة (2026-11-23)
+    ولا تُعدّ إثباتاً للحالة الحالية؛ الحالة الحالية هي ما أعاد إنشاؤه [E5].
+
+ثالثاً: قواعد التصنيف المستخدمة في التقرير
+  [مكتمل ومترابط]        : كل الطبقات موجودة ومترابطة وتعمل عبر مسار فعلي واحد.
+  [مكتمل جزئياً]          : موجود ويعمل لكن تنقصه ميزة أو طبقة أو لا يغطي الحالة كاملة.
+  [غير مترابط / ربط مكسور]: الأجزاء موجودة لكن لا تتصل ببعضها (مسار مظلَّل، حدث
+                           لا يُبث، حقل لا يُستهلك، عقد مختلف بين طرفين).
+  [بيانات وهمية Mock]    : ما يُعرض أو يُحفظ لا يمثل عملية حقيقية في القاعدة.
+  [مفقود]                : لا يوجد تنفيذ فعلي في أي طبقة.
+
+================================================================================
+1) الملخص التنفيذي ومؤشر الجاهزية العام (Executive Summary & Readiness Score)
+================================================================================
+
+1.1 صورة سريعة
+  المنظومة ليست نموذجاً أولياً سطحيّاً: قاعدة البيانات ناضجة جداً (قيود، مشغلات
+  آلة حالات، RBAC مركزي، دالة أجرة موحدة، دالة استبدال مكافآت ذرية)، والخادم
+  منظم بطبقات واضحة (routes/validators/controllers/services) مع مصادقة JWT
+  وصلاحيات تُفحص لحظياً من PostgreSQL. لوحة الإدارة React تغطي 9 صفحات فعلية
+  مربوطة بالخادم. لكن حلقة الترابط الأضعف هي الجسر بين التطبيقات وبعضها
+  (SOS، الإشعارات، المحفظة، الدفع، المجدولة) وبين المسارات المكررة.
+
+1.2 مؤشر الجاهزية لكل مكوّن (تقدير المدقق، مع أساس التقدير)
+  المكوّن                | الجاهزية | أساس التقدير
+  ----------------------|---------|------------------------------------------------
+  قاعدة البيانات        |   95%   | 30 جدولاً فعلياً على قاعدة نظيفة، 16 ENUM، 16 دالة،
+                        |         | 27 مشغلاً، عرضان، 7 أدوار، 43 صلاحية. المرجع المذكور
+                        |         | (26 جدولاً و4 دوال) حاضر بالكامل، والزيادة إضافية.
+  الخادم الخلفي (API)   |   78%   | 131 تعريف مسار و117 معالجاً و139 تصدير خدمة، RBAC شامل،
+                        |         | معالجة أخطاء مركزية، Socket موثّق. خصم بسبب 11 مجموعة
+                        |         | مسارات مكررة/مظللة، و7/39 اختباراً فاشلة، ومخازن في الذاكرة.
+  لوحة الإدارة          |   85%   | 9 صفحات React كاملة الوظائف ومربوطة، RBAC على التبويبات،
+                        |         | خريطة حية، تقارير CSV، سجل تدقيق. خصم لغياب تنبيه SOS
+                        |         | صوتي/لحظي موثوق، وترقيم التقرير من العميل، وبقايا JS ميتة.
+  تطبيق الراكب          |   68%   | طلب/تتبع/تقييم/محفظة/شكاوى/إشعارات تعمل، لكن المفقودات
+                        |         | غائبة من الواجهة، الدفع والمجدولة وهميان، SOS لا يصل
+                        |         | للإدارة لحظياً، تعديل الهاتف/البريد يُهمَل في الخادم.
+  تطبيق السائق          |   62%   | اعتماد/توفر/GPS/طلبات/دورة رحلة/محفظة/تقييمات تعمل،
+                        |         | لكن SOS والمفقودات وجهات الطوارئ مفقودة كلياً، ورفع
+                        |         | الوثائق بالرابط فقط، والإشعارات بلا دفع لحظي.
+  الترابط بين التطبيقات |   50%   | سيناريو دورة الرحلة الأساسي مترابط فعلياً، لكن SOS
+                        |         | والمحفظة والدفع والإشعارات والمفقودات مقطوعة أو جزئية.
+  ----------------------|---------|------------------------------------------------
+  الجاهزية الإجمالية المرجّحة (بأوزان 15/25/15/15/15/15) ≈ 74%.
+
+  ملاحظة: النسبة ليست "95%" لأن الجاهزية للمناقشة تتطلب أن تعمل السيناريوهات السبعة
+  كاملة، ولا سيما الأمان والترابط. الجودة الهندسية الأساسية أعلى من جاهزية العرض.
+
+1.3 أبرز نقاط القوة (مثبتة من الكود/التشغيل)
+  S1  قيود قاعدة بيانات حقيقية: مفاتيح مركبة تمنع تزوير تطابق (request,passenger)
+      و(vehicle,driver)، وفهارس فريدة جزئية تمنع رحلتين نشطتين لنفس السائق/الراكب
+      وتمنع طلبين معلقين لنفس الراكب.
+  S2  آلة حالات الرحلة تُفرض في PostgreSQL (trg_fn_rides_before_update) لا في الواجهة،
+      مع منع تعديل الأطراف بعد الإنشاء ومنع القفز غير المسموح.
+  S3  قفل التنافس عند قبول الطلب: FOR UPDATE على ride_requests داخل المشغل
+      + UNIQUE(request_id) في rides؛ سائقان لا يمكن أن يقبلا الطلب نفسه.
+  S4  fn_calculate_fare هي مصدر حساب الأجرة في التقدير والطلب وإكمال الرحلة
+      (وليست معادلة يدوية مكررة في Node).
+  S5  fn_redeem_reward ذرية: FOR UPDATE على رصيد الراكب، فحص كفاية الرصيد، خصم،
+      وإدراج الحركة في معاملة واحدة.
+  S6  RBAC مركزي: vw_user_permissions + fn_user_has_permission/role يُفحصان في
+      وسطاء Express وفي اتصال Socket، وليس في الواجهة فقط.
+  S7  جميع استعلامات SQL تمر بمعاملات (parameterized)؛ لم يُلاحظ أي تفريع نصي
+      بتعقيم يدوي يجعل حقن SQL ممكناً.
+  S8  Socket.IO موثّق بالتوكن ويضم المستخدم لغرفته الخاصة، ويفحص أن مرسِل الموقع
+      هو سائق الرحلة أو راكبها، وأن المشرف يملك rides.track لدخول خريطة المراقبة.
+  S9  معالجة أخطاء موحدة: asyncHandler + globalErrorHandler، وتحويل P0001 إلى
+      422 BUSINESS_RULE_VIOLATION، وأكواد PostgreSQL (23505/23503/23514/22P02)
+      إلى 409/409/400/400.
+  S10 لوحة إدارة كاملة الصفحات مع حماية صلاحيات لكل تبويب، وإخفاء بيانات شخصية عبر
+      <Private>، وتوقيت عدن في التقارير، وتصدير CSV بـ BOM عربي.
+  S11 التزام عربي/RTL في التطبيقين ولوحة الإدارة (dir=rtl)، والتوقيت Asia/Aden على
+      مستوى اتصال PostgreSQL وبنية الترحيل والتقارير.
+  S12 مرفقات الوثائق الثنائية تُخزن في PostgreSQL (BYTEA) بفحص حجم 4MB وبصمة
+      ملف فعلية (PNG/JPEG/PDF) وليست ثقة بنوع المحتوى المرسل.
+
+1.4 أخطر عشر ثغرات/انقطاعات تحتاج إصلاحاً عاجلاً قبل المناقشة
+  (لكل واحدة مرجعها في سجل المشاكل القسم 8)
+  1.  [C1] ازدواج/تظليل المسارات: عائلتان من المسارات لنفس الموارد، الأولى تُغلق
+          الثانية (backend/src/routes/index.js:76-83). ينتج عنه 400 لعملاء
+          يستخدمون عقداً موثقاً، و7/39 اختباراً فاشلة الآن على قاعدة نظيفة.
+  2.  [C2] نداء SOS من الراكب يُسجَّل في القاعدة لكن لا يُبث لحظياً للإدارة
+          (driverExtras.createSosAlert) بينما لوحة الإدارة تنتظر sos:alert:new
+          (connection.jsx:20) التي لا يصدرها إلا safety.service المظلَّل.
+  3.  [C3] تحويل فكة السائق إلى محفظة الراكب وهمي في الذاكرة
+          (driverExtras.service.js:6 و135-176): لا يودَع شيء في القاعدة ولا
+          تزداد محفظة الراكب، والبيانات تضيع عند إعادة تشغيل الخادم.
+  4.  [C4] خيار الدفع "المحفظة الإلكترونية" في تطبيق الراكب لا يصل إلى القاعدة؛
+          الخادم يتجاهل payment_method، وقيود rides تقبل 'cash' فقط.
+  5.  [C5] "الرحلة المجدولة" واجهة فقط: scheduled_at يُرسَل ولا يُخزَّن ولا يوجد
+          عمود له، والطلب ينتهي بعد 15 دقيقة، وطلب السائق "المجدول" ليس مجدولاً.
+  6.  [C6] لا يوجد دفع إشعارات حقيقي (FCM/SMS): firebase_messaging معلنة في السائق
+          لكن غير مستخدمة، FCM_SERVER_KEY غير مستخدم، والتطبيقات لا تستمع أصلاً
+          لحدث notification:new.
+  7.  [C7] جلسات التوكن والتجديد والإبطال كلها Maps في الذاكرة (utils/jwt.js):
+          إعادة تشغيل الخادم تُبطل كل الجلسات، والتشغيل متعدد النسخ لا يشاركها.
+  8.  [H1] تطبيق السائق يفتقد كلياً SOS والمفقودات وجهات اتصال الطوارئ.
+  9.  [H3] شاشة الملف الشخصي (راكب/سائق) تعدّل الهاتف والبريد وتُظهر نجاحاً،
+          لكن user.validator لا يقبل إلا الاسم/الصورة/جهة الطوارئ فيُهمَل الحقلان.
+  10. [H6] عنوان الخادم مثبت بالنص في التطبيقين (192.168.43.33:5001) بينما
+          الافتراضي للخادم 5000، مع HTTP صريح وتخزين التوكنات في
+          SharedPreferences العادية بدل التخزين الآمن.
+
+================================================================================
+2) الخريطة المعمارية وجرد ومراقبة جميع الدوال (Architecture & Full Function Audit)
+================================================================================
+
+2.1 توزيع الملفات المصدرية (جرد E1)
+  المجلد           | العدد | ملاحظات
+  -----------------|-------|------------------------------------------------------
+  backend          |  78   | routes 13، controllers 9، services 12، middlewares 5،
+                   |       | sockets 3، utils 8، validators 8، tests 11، docs 1، ...
+  masari_driver    |  43   | 31 ملف Dart في lib + منصات + pubspec
+  masari_passenger |  34   | 24 ملف Dart في lib + منصات + pubspec
+  admin_dashboard  |  35   | React src 14 + legacy js 16 + api/auth + build
+  database         |  11   | schema.sql + 3 ترحيلات + ملفات إنشاء ونسخ SQL
+  scripts          |   7   | PowerShell لأدوات القاعدة + سكربتات مراجعة إدارية
+  docs             |  11   | أدلة وسجلات سابقة (ليست إثباتاً للحالة الحالية)
+  documentation    |   6   | وثائق مراحل ومراجعات سابقة
+  fainul-masari    |  77   | نسخة قديمة متداخلة من الخادم والقاعدة (schema مختلف)
+  README.md        |   1
+  -----------------|-------
+  الإجمالي         |  303
+
+  الحواشي:
+  - fainul-masari نسخة قديمة وليست تطبيق السائق المعتمد: لا تحتوي أي تطبيق
+    Flutter، وبصمة database/schema.sql فيها (SHA-256 74E43A...) تختلف عن
+    المخطط الحالي (C6FA37...)، وكومة الخادم فيها أقدم (بلا rideMobile/safety/
+    system/report/adminOperations). يجب استبعادها من الحساب والبناء.
+  - README الجذر يصف "21 جدولاً" وهو رقم قديم؛ المخطط الفعلي 26 جدولاً أساسياً
+    و30 عند تطبيق الترحيلات.
+
+2.2 التقنيات المستخدمة فعلياً (وليس المعلنة فقط)
+  الطبقة            | التقنية الفعلية
+  ------------------|-----------------------------------------------------------
+  قاعدة البيانات    | PostgreSQL 18.3 (المرجع: 14+)، pgcrypto لتوليد bcrypt في البذور،
+                    | TimeZone=Asia/Aden على الاتصال وفي schema.sql، ENUMs أصلية.
+  الخادم            | Node.js (CommonJS) + Express 5.3 + pg 8.23 + Socket.IO 4.8 + JWT
+                    | (jsonwebtoken 9) + bcryptjs 3 + helmet 8 + cors 2 + dotenv.
+  اختبارات الخادم   | node --test المدمج (11 ملف اختبار، 39 اختباراً) + socket.io-client.
+  تطبيق الراكب      | Flutter/Dart 3.11، GetX 4.7، Dio 5.11، shared_preferences،
+                    | socket_io_client 3.1، flutter_map 8.4 + latlong2، geolocator 14.
+  تطبيق السائق      | نفس السابق + path_provider، مع إعلان google_maps_flutter
+                    | وfirebase_messaging دون أي استخدام فعلي لهما في lib.
+  لوحة الإدارة      | React 18.3 + react-dom + Leaflet 1.9 + Chart.js 4.4 + lucide،
+                    | والبناء esbuild 0.25 + Tailwind 3.4 (build.mjs). الخادم يقدم
+                    | admin_dashboard/dist على /admin.
+
+2.3 خريطة التدفق المعماري (من الواجهة إلى القاعدة والعودة)
+  تطبيق الراكب (Flutter) ─┐
+  تطبيق السائق (Flutter) ─┼─HTTP REST /api/v1/*──► Express Router
+  لوحة الإدارة (React)  ─┘                          │
+                                                   ├─ validate(...) — مدقّقات المدخلات
+                                                   ├─ authenticate — JWT + فحص الحساب
+                                                   ├─ requirePermission / authorizeRoles
+                                                   │    (vw_user_permissions و
+                                                   │     fn_user_has_permission/role)
+                                                   ├─ Controller ─► Service ─► pg Pool
+                                                   │                              │
+                                                   │                    PostgreSQL 18.3
+                                                   │                    (قيود + مشغلات + دوال)
+                                                   └─◄ JSON موحد {success,message,data,meta}
+  التطبيقات الثلاثة ──Socket.IO (auth.token)──► وسيط مصادقة Socket
+                                               ├─ room user:<id> لكل مستخدم
+                                               ├─ room drivers:online للسائق المتاح
+                                               ├─ room ride:<id> لأطراف الرحلة/المشرف
+                                               └─ room admin:live-map لمن يملك rides.track
+  البث: ride:request:new / ride:accepted / ride:status:updated / ride:location:update /
+        passenger:location:update / driver_near_* / sos:alert:* / notification:new /
+        driver:location:update / driver:availability:update
+
+2.4 جرد قاعدة البيانات الفعلي (Reference Matching)
+  المرجع المذكور في التكليف: 26 جدولاً أساسياً في 5 نطاقات + 4 دوال PostgreSQL
+  + التريجرات والعروض. المطابقة الفعلية:
+
+  النطاق 1 (الهوية والصلاحيات، 7 جداول): users, roles, permissions,
+    role_permissions, user_roles, passengers, drivers ......... [مكتمل ومترابط]
+  النطاق 2 (الأسطول والتسعير، 5): vehicle_categories, vehicles,
+    driver_documents, pricing_rules, locations ............... [مكتمل ومترابط]
+  النطاق 3 (الرحلات والتتبع، 4): ride_requests, rides, ride_tracking,
+    driver_realtime_locations ................................ [مكتمل ومترابط]
+  النطاق 4 (الجودة والأمان، 5): ratings, complaints, lost_items,
+    sos_alerts, emergency_contacts ........................... [مكتمل ومترابط]
+  النطاق 5 (الولاء والإشعارات والإدارة، 5): loyalty_rewards,
+    loyalty_transactions, notifications, admin_audit_logs,
+    system_settings .......................................... [مكتمل ومترابط]
+
+  جداول زادتها الترحيلات (4) ما زالت في قاعدة التشغيل بعد الترحيلات:
+    bus_routes, driver_violations, driver_penalties (20261122_admin_operations.sql)
+    driver_document_attachments (20261202_driver_document_attachments.sql)
+  الإجمالي الفعلي على قاعدة E4 النظيفة: 30 جدولاً أساسياً.
+  ملاحظة: 26 هو الأساس، و30 هو الواقع بعد الترحيلات، و21 رقم قديم في README.
+
+  الدوال (Functions) — جرد كامل:
+    1  fn_set_updated_at()                      مساعدة مشغلات updated_at
+    2  fn_user_has_permission(p_user_id,p_key) ★ يفحصها وسطاء Express
+    3  fn_user_has_role(p_user_id,p_code)      ★ يفحصها authorizeRoles
+    4  fn_check_user_profile(p_user_id)        اتساق الدور مع الملف عند COMMIT
+    5  trg_fn_check_user_profile()             مشغل deferrable
+    6  fn_calculate_fare(pricing,distance,min) ★ مصدر الأجرة الموحد
+    7  trg_fn_rides_before_insert()            تحقق + قفل الطلب + passenger_id
+    8  trg_fn_rides_after_insert()             request→accepted و driver→on_trip
+    9  trg_fn_rides_before_update()            آلة الحالات + الأجرة النهائية
+    10 trg_fn_rides_after_status_change()      نقاط الولاء + إحصاءات + إعادة السائق
+    11 trg_fn_ratings_before_insert()          أطراف التقييم + رحلة مكتملة
+    12 trg_fn_block_update()                   منع تعديل/حذف التقييمات وسجل التدقيق
+    13 trg_fn_refresh_driver_rating()          متوسط تقييم السائق
+    14 trg_fn_require_ride_party()             طرف في الرحلة (شكاوى/مفقودات/SOS)
+    15 fn_redeem_reward(passenger,reward)      ★ استبدال ذري
+    16 trg_fn_preserve_booked_pricing()        (ترحيل) حماية قواعد السعر المستخدمة
+  ★ = الأربع دوال الأساس المذكورة في المرجع، وكلها موجودة ومستخدمة فعلياً.
+  الإجمالي: 15 دالة في المخطط الأساسي + 1 في الترحيل = 16 عند الترحيلات.
+
+  المشغلات (Triggers):
+    - 11 مشغل updated_at تُنشأ ديناميكياً في DO block.
+    - 4 مشغلات قيود deferrable لاتساق الملف.
+    - 4 مشغلات دورة حياة rides.
+    - 4 مشغلات التقييمات (before insert، block update، refresh rating).
+    - 3 مشغلات أطراف (complaints/lost_items/sos).
+    - 1 مشغل تدقيق (trg_audit_block_update).
+    - 1 مشغل تسعير في الترحيل.
+    الإجمالي: 26 في المخطط الأساسي (مطابق للمرجع) + 1 = 27 مع الترحيلات.
+
+  العرضان (Views): vw_user_permissions و vw_admin_dashboard_kpis ...... موجودان.
+  الأنواع ENUM: 16 نوعاً (تاريخاً: 15 نوعاً + user_role_enum يُحذف لأنه لم يُنشأ).
+  الأدوار: 7 (super_admin, users_manager, drivers_manager, rides_manager,
+    reports_viewer, passenger, driver).
+  الصلاحيات: 41 في البذرة + 2 من الترحيل = 43 عند الترحيلات.
+  البذور: 6 مستخدمين، راكبان، سائقان، مركبتان، 4 معالم، 3 مكافآت، رحلتان
+    (إحداهما مكتملة والأخرى جارية)، تقييمان، شكوى، مفقود، SOS، إشعارات، تدقيق.
+
+2.5 جرد الخادم: العدّادات الفعلية
+  - 13 ملف مسارات، 131 تعريف مسار (تشمل مكرراً ومرادفاً).
+  - 9 ملفات متحكمات، 117 دالة معالج.
+  - 12 ملف خدمة، 139 تصدير خدمة تقريباً.
+  - 8 ملفات مدقّقات، و5 وسطاء، و3 ملفات Socket، و8 أدوات.
+  - 11 ملف اختبار، 39 اختباراً.
+
+  المتحكمات (Controllers) — جرد الدوال:
+    auth.controller (7): registerPassenger, registerDriver, login, refresh,
+      logout, getMe, changePassword
+    user.controller (9): getProfile, updateProfile, listUsers, getUserById,
+      createUser, updateUserStatus, listRoles, updateUserRoles, listAuditLogs
+    driver.controller (19): getMyProfile, updateMyProfile, listMyVehicles,
+      addMyVehicle, updateMyVehicle, listMyDocuments, uploadMyDocument,
+      updateMyAvailability, updateMyLocation, listLiveLocations, listDrivers,
+      getDriverById, updateDriverApprovalStatus, listDriverDocuments,
+      reviewDriverDocument, getDocumentAttachment, listAllVehicles,
+      updateVehicleStatus, updateVehicleAsAdmin
+    driverExtras.controller (17): getMyWallet, transferChangeToPassenger,
+      getMyRatings, listNotifications, markNotificationRead,
+      markAllNotificationsRead, listComplaints, createComplaint,
+      listOnlineDriversLocations, createRideRating, getPassengerWallet,
+      redeemPassengerReward, getPassengerRatings, listEmergencyContacts,
+      listLostItems, createLostItem, createSosAlert
+    pricing.controller (12): listPublicVehicleCategories, listPublicLocations,
+      getLocationDetails, estimateFare, adminListVehicleCategories,
+      adminCreateVehicleCategory, adminUpdateVehicleCategory,
+      adminListPricingRules, adminCreatePricingRule, adminUpdatePricingRule,
+      adminCreateLocation, adminUpdateLocation
+    ride.controller (10): createRideRequest, getMyActiveRideRequest,
+      cancelRideRequest, listAvailableRideRequestsForDriver, acceptRideRequest,
+      listMyRides, getRideDetails, updateRideStatus, adminListRides,
+      adminForceCancelRide
+    rideMobile.controller (9): createRideRequest, listAvailableRideRequests,
+      listScheduledRideRequests, acceptRideRequest, cancelRideRequest,
+      updateRideStatus, getActiveRide, getRideById, listRideHistory
+    safety.controller (19): createRating, listMyRatings, listRideRatings,
+      createComplaint, listMyComplaints, adminListComplaints,
+      adminResolveComplaint, createLostItem, listMyLostItems,
+      adminListLostItems, adminUpdateLostItemStatus, createSosAlert,
+      listMySosAlerts, adminListSosAlerts, adminUpdateSosStatus,
+      listEmergencyContacts, addEmergencyContact, updateEmergencyContact,
+      deleteEmergencyContact
+    system.controller (15): listLoyaltyRewards, getMyLoyalty,
+      redeemLoyaltyReward, adminListLoyaltyRewards, adminCreateLoyaltyReward,
+      adminUpdateLoyaltyReward, adminListLoyaltyTransactions,
+      listMyNotifications, markNotificationAsRead, markAllNotificationsAsRead,
+      adminSendNotification, adminGetDashboardKpis, listPublicSettings,
+      adminListSettings, adminUpdateSetting
+
+2.6 المسارات المكررة/المظللة (Route Shadowing) — اكتشاف مركزي
+  ترتيب التركيب في backend/src/routes/index.js (السطور 76-83):
+    76  router.use('/', safetyExtrasRouter)   ← جهات الطوارئ/المفقودات/SOS
+    79  router.use('/ride-requests', rideRequestsRouter)
+    80  router.use('/rides', ridesRouter)
+    82  router.use('/', rideOperationsRouter)
+    83  router.use('/', safetyRouter)
+  Express يطابق بالترتيب، فالعائلة الأولى تفوز. المجموعات المكررة المؤكدة:
+
+  # | المسار المشترك                        | التعريف الفائز (أولاً)                  | التعريف المظلَّل
+  --|--------------------------------------|---------------------------------------|------------------------------------
+  1 | POST /ride-requests                  | rideMobile.routes.js:18 + rideMobile  | ride.routes.js:24 + ride.validator
+    |                                      | .validator (يشترط العنوان والإحداثيات)| (يقبل location_id فقط)
+  2 | GET /rides/:id                       | rideMobile.routes.js:71              | ride.routes.js:75
+  3 | PATCH /rides/:id/status              | rideMobile.routes.js:78              | ride.routes.js:83
+    |                                      | (يشترط ride_status)                  | (يقبل status أو ride_status)
+  4 | POST /rides/:id/ratings              | rideMobile.routes.js:85 →           | safety.routes.js:37
+    |                                      | driverExtras.createRideRating        | → safety.createRating
+  5 | POST /complaints                     | driverExtras.routes.js:48            | safety.routes.js:54
+  6 | POST /lost-items                     | driverExtras.routes.js:79            | safety.routes.js:69
+  7 | GET /emergency-contacts              | driverExtras.routes.js:77 (بلا مصادقة)| safety.routes.js:94 (بمصادقة)
+  8 | POST /sos                            | driverExtras.routes.js:80 (لا بث)     | safety.routes.js:84 (يبث SOS)
+  9 | PATCH /notifications/read-all        | driverExtras.routes.js:41            | system.routes.js:52
+  10| PATCH /notifications/:id/read        | driverExtras.routes.js:42            | system.routes.js:54
+  11| PATCH /ride-requests/:id/cancel      | rideMobile.routes.js:48 (بلا سبب)     | ride.routes.js:41 (سبب إلزامي)
+
+  الأثر الفعلي (مُثبت بـ E6):
+    POST /ride-requests بمعرّفات معالم فقط → 400 VALIDATION_ERROR:
+      pickup_address, pickup_latitude, pickup_longitude, dropoff_address,
+      dropoff_latitude, dropoff_longitude (مطلوبة).
+    POST /lost-items بلا contact_phone → 400 "يرجى إدخال رقم هاتف للتواصل".
+    GET /emergency-contacts → لا يحوي is_primary ولا relationship.
+    PATCH /rides/2/status بالحقل status → 400 لأنه ينتظر ride_status.
+  التصنيف: [غير مترابط / ربط مكسور] وهو السبب الجذري لـ7/39 إخفاقات.
+
+2.7 الدوال الميتة أو غير المكتملة أو الوهمية (Dead / Incomplete / Mock)
+  # | العنصر | الموقع | التصنيف | الدليل
+  --|--------|--------|---------|------
+  1 | walletChangeTransfers (Map) | driverExtras.service.js:6,135-176 | [بيانات وهمية Mock] | لا كتابة في PostgreSQL ولا إيداع لمحفظة الراكب
+  2 | emergencyContactMeta (Map) | safety.service.js:8,93-108,776-905 | [مكتمل جزئياً] | is_primary/relationship في الذاكرة فقط، وتضيع عند إعادة التشغيل
+  3 | dispatchedProximityAlerts (Set) | proximity.service.js:8 | [مكتمل جزئياً] | يمنع تكرار التنبيه لكن ينمو بلا تفريغ
+  4 | lastDriverSyncMap (Map) | tracking.socket.js:7 | [مكتمل جزئياً] | تدفق في الذاكرة لكل (سائق, رحلة) بلا تنظيف
+  5 | refreshTokenStore / revokedAccessJtis / userTokenVersions | utils/jwt.js:10-22 | [مكتمل جزئياً] | جلسات في الذاكرة؛ تفقد بعد إعادة التشغيل
+  6 | getVehicleCategoryById | pricing.service.js:121 | [مفقود الاستهلاك] | لا مسار يستدعيه
+  7 | ride.service.createRideRequest/updateRideStatus/getRideById | ride.service.js | [مكتمل جزئياً] | مظلَّل جزئياً بمسارات rideMobile
+  8 | safety.service.createComplaint/reportLostItem/triggerSosAlert/listEmergencyContacts | safety.service.js | [مكتمل جزئياً] | مسارات المستخدم مظلَّلة لصالح driverExtras
+  9 | admin_dashboard/js/app.js, router.js, actions.js, modal.js, toast.js, pages/*.js | admin_dashboard/js | [مشتق ميت Dead] | build.mjs ينسخ api.js وauth.js فقط، وindex.html لا يشمل الصفحات القديمة
+  10| backend/config/db.js | backend/config | [متوافقية] | إعادة تصدير فقط، غير مستخدمة من server.js
+  11| passenger defaultCategories / fare fallback | passenger_ride_models.dart:58 و passenger_ride_controller.dart:260-281 | [بيانات وهمية Mock احتياطية] | تُستخدم عند فشل الشبكة فقط، معلنة واحتياطية
+  12| driver document file_url الافتراضي | driver_documents_screen.dart:237-239 | [بيانات وهمية Mock] | رابط عينة لا ملف حقيقي
+  13| payment_method / scheduled_at في الراكب | passenger_ride_controller.dart:317-319 | [بيانات وهمية Mock] | يرسلهما التطبيق ولا يخزنهما الخادم
+  14| firebase_messaging وgoogle_maps_flutter | masari_driver/pubspec.yaml | [مفقود الاستهلاك] | لا استيراد لهما في lib
+  15| backend/scripts/demo_tracking.js | backend/scripts | [أداة تطوير] | معلنة كبيانات تأسيسية، لا تغير رحلة
+
+2.8 معالجة الأخطاء واتساقها
+  - كل معالجات REST ملفوفة بـ asyncHandler، وأي استثناء يصل إلى globalErrorHandler.
+  - الأخطاء التشغيلية AppError تُرجع statusCode/code/details.
+  - استثناءات PostgreSQL P0001 (RAISE من المشغلات والدوال) → 422
+    BUSINESS_RULE_VIOLATION مع نص الرسالة العربي.
+  - 23505 → 409 DUPLICATE_ENTRY، 23503 → 409 FOREIGN_KEY_VIOLATION،
+    23514 → 400 CHECK_CONSTRAINT_VIOLATION، 22P02 → 400 INVALID_INPUT_SYNTAX.
+  - 404 موحد لكل مسار غير موجود، و413 لتجاوز الحجم، و400 لـ JSON غير صالح.
+  - الاستثناءات غير المتوقعة → 500 مع إخفاء التفاصيل في الإنتاج.
+  التقييم: [مكتمل ومترابط] على مستوى REST. في Socket كل معالج مغلف بـ try/catch
+  ويعيد ack {success:false,error:{code,message}} بدل إسقاط الاتصال. جيد.
+
+2.9 استخدام دوال PostgreSQL فعلياً (لا حساب يدوي بديل)
+  fn_user_has_permission → auth.middleware.js:164 داخل requirePermission.
+  fn_user_has_role       → auth.middleware.js:122 داخل authorizeRoles.
+  fn_calculate_fare      → pricing.service.js:369، ride.service.js:366،
+                           rideMobile.service.js:247، والمشغل trg_fn_rides_before_update:781.
+  fn_redeem_reward       → driverExtras.service.js:648 وsystem.service.js:187.
+  التصنيف: [مكتمل ومترابط] — لا توجد معادلة أجرة يدوية مكررة في Node عدا تقدير
+  المسافة/المدة المحلي (Haversine) وهو مشروع ومطلوب لحساب المسافة قبل تمريرها للدالة.
+
+2.10 التعامل مع استثناءات المشغلات
+  - Express يترجمها مركزياً إلى 422 (القسم 2.8).
+  - التطبيقات تعرض رسالة الخادم العربي عبر DioClient.extractErrorMessage.
+  - الإدارة تعرض رسالة الخطأ داخل النماذج وتحمي من إعادة الإرسال المزدوج.
+  التقييم: [مكتمل ومترابط].
+
+================================================================================
+3) التحليل التفصيلي لتطبيق المستخدم / الراكب (Passenger App Audit)
+================================================================================
+
+3.1 الجرد التقني
+  24 ملف Dart في lib:
+   core: api_endpoints.dart, db_enums.dart, dio_client.dart, socket_service.dart,
+         reverse_geocoding_service.dart, geo_utils.dart
+   models: passenger_user_model.dart, passenger_ride_models.dart,
+           passenger_extra_models.dart
+   modules: auth (controller + login + register), home (screen + map widget),
+            notifications, profile, ratings (history + rate driver),
+            rides (controller + active ride + history), support, wallet
+   main.dart
+  الحزم الفعلية: get, dio, shared_preferences, socket_io_client, flutter_map,
+  latlong2, geolocator. لا يوجد أي استخدام لحزمة دفع أو تخزين آمن.
+
+3.2 مصفوفة الميزات (Feature Audit)
+  الميزة                         | الحالة                  | الدليل / الملاحظة
+  -------------------------------|-------------------------|----------------------------------------
+  تسجيل الدخول والتسجيل         | [مكتمل ومترابط]         | /auth/login و/auth/register/passenger مطابقان
+  تخزين الجلسة                 | [مكتمل جزئياً]           | SharedPreferences عادية لا secure storage
+  تجديد التوكن                  | [مكتمل جزئياً]           | يدوي فقط عند 401 في auth controller؛ لا Interceptor
+  الملف الشخصي (قراءة/تحديث)   | [مكتمل جزئياً]           | الاسم/الطوارئ يعملان؛ الهاتف والبريد يُرسلان ويُهمَلان في الخادم (user.validator)
+  جهة اتصال الطوارئ           | [مكتمل جزئياً]           | حقل واحد في passengers؛ لا إدارة لقائمة emergency_contacts للمستخدم
+  تحديد الانطلاق GPS           | [مكتمل ومترابط]         | Geolocator + fallback مركز إب + Nominatim/بديل محلي
+  اختيار الوجهة على الخريطة    | [مكتمل ومترابط]         | onMapTapped + reverse geocoding
+  معالم إب المرجعية            | [مكتمل ومترابط]         | GET /locations ثم selectReferenceLocation
+  فئات المركبات ومصدرها        | [مكتمل جزئياً]           | GET /vehicle-categories، مع فئات افتراضية عند الفشل (Mock احتياطي)
+  التسعير المسبق               | [مكتمل ومترابط]         | POST /pricing/estimate → fn_calculate_fare
+  فورية/مجدولة                 | [بيانات وهمية Mock]     | scheduled_at يُرسَل ولا يُخزَّن؛ لا عمود في القاعدة
+  الدفع نقداً/محفظة            | [بيانات وهمية Mock]     | payment_method يُرسَل ولا يُستهلك؛ rides تقبل cash فقط
+  إنشاء طلب الرحلة             | [مكتمل ومترابط]         | POST /ride-requests مع العناوين والإحداثيات
+  إلغاء الطلب المعلّق           | [مكتمل ومترابط]         | PATCH /ride-requests/:id/cancel (المسار المظلل لا يطلب سبباً)
+  انتظار السائق والاستجابة     | [مكتمل ومترابط]         | socket ride:accepted + حالة الطلب
+  تتبع السائق لحظياً           | [مكتمل ومترابط]         | ride:join ثم ride:location:update
+  تحديثات حالة الرحلة          | [مكتمل ومترابط]         | ride:status:updated يغيّر الشاشة وينتقل للتقييم
+  تقييم السائق                 | [مكتمل ومترابط]         | POST /rides/:id/ratings → driverExtras.createRideRating + مشغل التقييمات
+  سجل الرحلات                  | [مكتمل ومترابط]         | GET /rides/history
+  المحفظة ونقاط الولاء         | [مكتمل جزئياً]           | GET /passengers/me/wallet؛ رصيد "المحفظة" = النقاط×10 عرضاً لا رصيداً نقدياً حقيقياً
+  استبدال مكافأة               | [مكتمل ومترابط]         | POST /passengers/me/rewards/:id/redeem → fn_redeem_reward
+  الإشعارات                    | [مكتمل جزئياً]           | GET/PATCH تعمل؛ لا استماع لحدث notification:new
+  الشكاوى                      | [مكتمل ومترابط]         | GET/POST /complaints (المسار الفائز createComplaint)
+  المفقودات                    | [مفقود]                 | لا شاشة ولا استدعاء POST /lost-items رغم وجود الثابت والنموذج
+  SOS                          | [غير مترابط / مكسور]     | POST /sos يسجل الصف لكن لا يُبث للإدارة ولا يُشعر جهات الاتصال
+  مشاركة مسار الرحلة مع عائلة  | [مفقود]                 | لا أي ميزة share أو رابط تتبع عام
+  الإلغاء أثناء الرحلة         | [مكتمل ومترابط]         | PATCH /rides/:id/status {ride_status: cancelled, cancellation_reason}
+  مراجعة حالة الحساب المعلّق    | [مكتمل جزئياً]           | لا شاشة معلّق/موقوف خاصة بالراكب؛ الرسائل تأتي من الخادم
+
+3.3 مطابقة العقود (REST) — الملاحظات الحرجة
+  - POST /ride-requests: التطبيق يرسل pickup_address/dropoff_address والإحداثيات
+    لذا يمر عبر مسار rideMobile الفائز. [مكتمل ومترابط] لكنه يتأثر بالازدواج.
+  - PATCH /users/profile: يرسل phone وemail ضمن الحمولة؛ user.validator يسمح فقط
+    full_name, avatar_url, emergency_contact_name/phone. لا رفض للحقول الزائدة،
+    فتُهمَل بصمت ويظهر للمستخدم "تم التحديث". [غير مترابط / مكسور وظيفياً].
+  - POST /sos: المسار الفائز هو driverExtras.createSosAlert الذي لا يحوي بث
+    Socket ولا إشعاراً لجهات الاتصال. [غير مترابط].
+  - POST /lost-items: موجود في التطبيق كثابت فقط، ولا شاشة تستخدمه. [مفقود].
+  - GET /emergency-contacts: يمر عبر المسار غير المصادق في driverExtras، ويعيد
+    أرقام الخدمات العامة فقط بلا is_primary/relationship. يطابق عرض الشاشة
+    ("أرقام الطوارئ") لكنه لا يحقق متطلب "إدارة جهات اتصال الطوارئ للمستخدم".
+  - PATCH /rides/:id/status: التطبيق يرسل ride_status (يطابق المسار الفائز).
+
+3.4 أحداث Socket التي يستمع إليها التطبيق
+  ride:accepted, ride:status:updated, ride:location:update,
+  driver_near_pickup, driver_near_dropoff.
+  لا يستمع إلى: notification:new, sos:alert:updated, ride:request:*.
+  يُرسل: ride:join, passenger:location:send (عند توفر الشاشة النشطة).
+
+3.5 البيانات الوهمية والاحتياطية (Mock)
+  - VehicleCategoryModel.defaultCategories عند فشل الشبكة.
+  - FareEstimateModel احتياطي محلي (Haversine + 200/كم + 20/دقيقة).
+  - خيارات الدفع والمجدولة.
+  - تعليقات "المحفظة الإلكترونية" مع أن قيمة الرصيد مشتقة من نقاط الولاء.
+
+3.6 التقييم العام
+  الجودة: تنظيم GetX واضح، عربية/RTL، معالجة أخطاء Dio موحدة، شاشات كاملة.
+  الفجوات: المفقودات، مشاركة الرحلة، SOS الفعلي، الدفع الحقيقي، المجدولة،
+  تحديث الهاتف/البريد، الدفع اللحظي للإشعارات، والتخزين الآمن.
+  الجاهزية: 68%.
+
+================================================================================
+4) التحليل التفصيلي لتطبيق السائق (Driver App Audit)
+================================================================================
+
+4.1 الجرد التقني
+  31 ملف Dart في lib:
+   core: api_endpoints.dart, cached_tile_provider.dart, dio_client.dart,
+         socket_service.dart, tile_disk_cache_io/stub.dart,
+         reverse_geocoding_service.dart, geo_utils.dart
+   models: driver_extra_models.dart, driver_user_model.dart, ride_models.dart,
+           vehicle_model.dart
+   modules: auth (controller + login + pending + register), home (controller +
+            screen + map), notifications, profile (controller + documents +
+            profile), ratings, rides (controller + active + history),
+            support, vehicles (controller + screen), wallet (controller + screen)
+   main.dart
+
+4.2 مصفوفة الميزات
+  الميزة                         | الحالة                  | الدليل / الملاحظة
+  -------------------------------|-------------------------|----------------------------------------
+  تسجيل السائق (6 حقول)         | [مكتمل ومترابط]         | /auth/register/driver مطابق للمدقق
+  تسجيل الدخول                 | [مكتمل ومترابط]         | /auth/login
+  توجيه حسب الاعتماد           | [مكتمل ومترابط]         | pending/rejected/suspended → PendingApprovalScreen
+  تحديث الحالة من الخادم        | [مكتمل ومترابط]         | GET /auth/me عبر refreshDriverStatus
+  الملف الشخصي والسائق         | [مكتمل جزئياً]           | PATCH /users/profile (الهاتف/البريد يُهمَلان) + PATCH /drivers/me للرخصة
+  التوفر Online/Offline        | [مكتمل ومترابط]         | PATCH /drivers/me/availability + فحص اعتماد/مركبة/رحلة نشطة في الخدمة
+  بث الموقع الدوري (10 ثوان)   | [مكتمل ومترابط]         | PUT /drivers/me/location + بث admin:live-map
+  تتبع GPS المباشر             | [مكتمل ومترابط]         | Geolocator stream + تحديث أيقونة الخريطة
+  الانضمام لغرفة drivers:online| [مكتمل ومترابط]         | driver:availability:join بعد التحقق من online في القاعدة
+  استقبال الطلبات لحظياً      | [مكتمل ومترابط]         | ride:request:new + polling كل 6 ثوانٍ
+  قائمة الطلبات المتاحة        | [مكتمل ومترابط]         | GET /ride-requests/available
+  قبول الطلب                   | [مكتمل ومترابط]         | POST /ride-requests/:id/accept + قفل المشغل
+  رفض الطلب                   | [مكتمل جزئياً]           | لا يوجد زر رفض؛ السائق يتجاهل فقط. الطلب المرفوض لا يُستبعد له
+  الرحلة النشطة والمراحل       | [مكتمل ومترابط]         | accepted→arriving→in_progress→completed
+  إلغاء الرحلة                 | [مكتمل ومترابط]         | PATCH /rides/:id/status {ride_status:cancelled, cancellation_reason}
+  الملاحة/التوجيه              | [مكتمل جزئياً]           | خط هندسي مباشر + ETA Haversine، لا مسار طرق ولا توجيه منعطفات
+  بث موقع السائق أثناء الرحلة  | [مكتمل ومترابط]         | driver:location:send كل 5 ثوانٍ
+  تنبيه الاقتراب               | [مكتمل ومترابط]         | محلي + خادم (driver_near_pickup/dropoff)
+  المحفظة والأرباح            | [مكتمل جزئياً]           | تُحسب من الرحلات وعمولة؛ ليست محفظة أرصدة حقيقية
+  إيداع الفكة للراكب           | [بيانات وهمية Mock]     | POST transfer-change يحفظ في Map على الخادم
+  سجل الرحلات                 | [مكتمل ومترابط]         | GET /rides/history
+  الرحلات "المجدولة"          | [بيانات وهمية Mock]     | GET /ride-requests/scheduled يعيد الطلبات المعلقة القريبة من الانتهاء، وليس مواعيد مستقبلية
+  التقييمات                    | [مكتمل ومترابط]         | GET /drivers/me/ratings
+  الوثائق                      | [مكتمل جزئياً]           | GET/POST تعمل، لكن الرفع برابط نصي فقط (لا اختيار ملف)، ورابط عينة افتراضي
+  المركبات                     | [مكتمل ومترابط]         | GET/POST /drivers/me/vehicles + الفئات
+  الإشعارات                    | [مكتمل جزئياً]           | REST فقط؛ لا استماع notification:new ولا FCM
+  الشكاوى                      | [مكتمل ومترابط]         | GET/POST /complaints
+  SOS                          | [مفقود]                 | لا زر ولا شاشة ولا استدعاء /sos
+  المفقودات                    | [مفقود]                 | لا واجهة ولا استدعاء
+  جهات اتصال الطوارئ           | [مفقود]                 | لا واجهة
+  العقوبات/الإنذارات           | [مكتمل جزئياً]           | لا شاشة؛ الأثر يظهر كتغيير اعتماد/إيقاف عند التحديث، ولا إشعار فوري
+  تسجيل الخروج                 | [مكتمل ومترابط]         | /auth/logout ثم مسح الجلسة
+
+4.3 ملاحظات العقود
+  - مسارات السائق المستخدمة كلها موجودة في rideMobile/driverExtras/driver.routes.
+  - POST /drivers/me/documents: التطبيق يرسل file_url؛ الخادم يدعم أيضاً
+    file_base64/content_type (مرفق ثنائي) لكن التطبيق لا يوفر اختيار ملف.
+  - لا يوجد Interceptor لتجديد التوكن؛ التجديد يدوي عند 401 في auth controller.
+  - عنوان الخادم ثابت 192.168.43.33:5001 في api_endpoints.dart:5-6.
+
+4.4 أحداث Socket
+  يستمع: ride:request:new, ride:request:taken, ride:request:cancelled,
+  ride:status:updated, driver_near_pickup, driver_near_dropoff.
+  يُرسل: driver:availability:join/leave, ride:join, driver:location:send.
+  لا يستمع: notification:new, sos:alert:*.
+
+4.5 التقييم العام
+  الجودة: دورة رحلة كاملة حقيقية، معالجة حالة الاعتماد ممتازة، GPS وبث لحظي،
+  خريطة غنية، نماذج Wallet/Ratings/Documents مرتبطة.
+  الفجوات: SOS، المفقودات، جهات الطوارئ، الدفع اللحظي، رفض الطلب، رفع ملف حقيقي،
+  المحفظة الحقيقية، التوجيه.
+  الجاهزية: 62%.
+
+================================================================================
+5) التحليل التفصيلي للوحة تحكم الإدارة (Admin Dashboard Audit)
+================================================================================
+
+5.1 البنية
+  React 18 (ESM) تُبنى بـ esbuild إلى dist/js/admin.bundle.js، وتُقدم من
+  Express على /admin. الملفات:
+   main.jsx — الهيكل، تسجيل الدخول، التوجيه بالهاش، الصلاحيات، الوضع الداكن،
+              تغيير كلمة المرور، تسجيل الخروج.
+   shared.jsx — useResource/useList/useAction، النماذج، الجداول، الترقيم،
+                التبويبات، النوافذ، Toast، can()، Private.
+   connection.jsx — اتصال Socket + شريط الحالة + تحويل الأحداث إلى أحداث DOM.
+   dashboard.jsx — KPIs، الخريطة الحية، مخططات Chart.js، أحدث الرحلات/التدقيق.
+   people.jsx — المستخدمون/الأدوار/السائقون/الوثائق/المركبات.
+   rides.jsx — قائمة الرحلات، الفلاتر، الفحص التفصيلي للتتبع، الإلغاء الإداري.
+   pricing.jsx — قواعد التسعير، الفئات، حاسبة الأجرة، معالم إب.
+   safety.jsx — SOS، الشكاوى، المفقودات والتسليم.
+   reports.jsx — تقرير الرحلات اليومي/المخصص، CSV، آخر 100 تقييم.
+   operations.jsx — خطوط الباص ومحطاتها، المخالفات والعقوبات.
+   system.jsx — مكافآت الولاء، حركات النقاط، الإشعارات، الإعدادات، سجل التدقيق.
+   maps.jsx — Leaflet مع علامات وخط مسار واختيار موقع.
+   driver-documents.jsx — مراجعة الوثائق والمرفقات الثنائية والصور.
+   complaint-decision.jsx — قرار الشكوى مع التحقق بعد انقطاع الشبكة.
+  ملفات js القديمة (app, router, actions, modal, toast, pages/*) غير مشمولة
+  في البناء = كود ميت.
+
+5.2 مصفوفة الصفحات
+  الصفحة/الميزة               | الحالة                  | الربط بالخادم
+  -----------------------------|-------------------------|--------------------------------------
+  تسجيل دخول الإدارة          | [مكتمل ومترابط]         | /auth/login ثم /auth/me + حارس دور/صلاحية
+  إدارة المستخدمين           | [مكتمل ومترابط]         | /admin/users, /:id, /:id/status, /:id/roles
+  الأدوار والصلاحيات         | [مكتمل ومترابط]         | /admin/roles
+  سجل التدقيق                | [مكتمل ومترابط]         | /admin/audit-logs + عرض قبل/بعد
+  السائقون والاعتماد         | [مكتمل ومترابط]         | /admin/drivers, /:id, /:id/approval
+  مراجعة الوثائق والمرفقات   | [مكتمل ومترابط]         | /admin/documents, /:id/review, /:id/attachment
+  المركبات                    | [مكتمل ومترابط]         | /admin/vehicles, /:id/status, PATCH /:id
+  الرحلات والفحص التفصيلي    | [مكتمل ومترابط]         | /admin/rides, /:id/cancel, /rides/:id
+  التقرير وCSV               | [مكتمل جزئياً]           | /admin/reports/rides و/ratings؛ الترقيم من العميل لا من الخادم
+  KPIs والتحليلات            | [مكتمل ومترابط]         | /admin/dashboard/kpis (vw_admin_dashboard_kpis)
+  الخريطة الحية               | [مكتمل جزئياً]           | /admin/live-locations + غرفة admin:live-map
+  SOS                         | [مكتمل جزئياً]           | /admin/sos + شريط sos:alert:new (بلا صوت)
+  الشكاوى                    | [مكتمل ومترابط]         | /admin/complaints + قرار مع تحقق
+  المفقودات والتسليم         | [مكتمل ومترابط]         | /admin/lost-items مع اشتراط توثيق التسليم
+  التسعير والفئات            | [مكتمل ومترابط]         | /admin/pricing-rules, /vehicle-categories
+  حاسبة الأجرة               | [مكتمل ومترابط]         | /pricing/estimate
+  المعالم                     | [مكتمل ومترابط]         | /locations, /admin/locations
+  خطوط الباص                 | [مكتمل ومترابط]         | /admin/bus-routes (ترحيل)
+  المخالفات والعقوبات       | [مكتمل ومترابط]         | /admin/violations, /:id, /:id/penalties (ترحيل)
+  الولاء والمكافآت           | [مكتمل ومترابط]         | /admin/loyalty-rewards, /loyalty-transactions
+  إرسال الإشعارات            | [مكتمل ومترابط]         | /admin/notifications
+  الإعدادات                  | [مكتمل ومترابط]         | /admin/settings, PATCH /:key
+  الوضع الداكن                | [مكتمل ومترابط]         | localStorage + class على html
+
+5.3 RBAC في الواجهة
+  pages[] في main.jsx يحدد لكل صفحة صلاحيات، و can() يقرأ صلاحيات /auth/me
+  المأخوذة من vw_user_permissions. التبويبات أيضاً تفلتر بـ permission.
+  هذا [مكتمل ومترابط] مع فحص الخادم المزدوج (الواجهة تجميل، والخادم يفرض).
+  ملاحظة: التخزين في localStorage (masari_access_token, masari_refresh_token,
+  masari_user) معرّض لـ XSS.
+
+5.4 المراقبة اللحظية
+  - ConnectionProvider يتصل بـ Socket.IO مع auth:{token}، ويعيد الاتصال عند
+    تدوير التوكن (masari:tokens).
+  - يستمع إلى: ride:location:update, driver:location:update,
+    driver:availability:update, sos:alert:new.
+  - dashboard.jsx يعرض:
+     · عمر الموقع بتوقيت عدن مع وسم "موقع قديم" بعد 60 ثانية.
+     · بيانات تتبع الرحلة (سرعة، المسافة المتبقية، ETA، هل حُفظت في ride_tracking).
+     · خط المسار المباشر وعلامات السائقين والمعالم وSOS.
+     · استطلاع دوري كل 15 ثانية احتياطاً لانقطاع السوكت.
+  - الثغرة: لا يستمع إلى sos:alert:updated، ولا ينبّه صوتياً، وشريط SOS
+    يعتمد على sos:alert:new التي لا تصدر لنداءات الراكب (C2). الخريطة تعرض
+    SOS من استعلام /admin/sos عند التحميل أو بعد حدث، لا من كل نداء جديد.
+  التصنيف: [مكتمل جزئياً].
+
+5.5 التقارير
+  - report.routes.js: فلترة من/إلى بتوقيت عدن، حالة، حد 5000 صف (413 فوقها)،
+    إجمالي الأجرة، تصدير CSV بترميز UTF-8 مع BOM وحماية خلايا CSV من الصيغ
+    (='+@-). [مكتمل ومترابط].
+  - لا يوجد page/limit في الملف الحالي رغم ادعاء سابق بإضافته؛ الواجهة تجلب
+    كل الصفوف ثم تقسّمها محلياً (pageSize=100). [مكتمل جزئياً].
+  - تقرير التقييمات محدد بـ100 صف بلا ترقيم.
+
+5.6 التقييم العام
+  التغطية الوظيفية للإدارة هي الأقوى في المشروع، وكل زر تقريباً يقابل مساراً
+  فعلياً. المخاطر: أمان التخزين، الحقيقة اللحظية لـSOS، ترقيم التقارير،
+  والكود القديم الميت.
+  الجاهزية: 85%.
+
+================================================================================
+6) تقرير الترابط الشامل بين التطبيقات الثلاثة (Cross-App Integration & Contracts)
+================================================================================
+
+6.1 الطريقة
+  تتبع كل سيناريو طبقة بطبقة: واجهة → نداء REST أو حدث Socket → مدقق → متحكم →
+  خدمة → استعلام/مشغل PostgreSQL → استجابة/بث → الطرف الآخر. تُثبت نقطة الانقطاع
+  بالكود (ملف:سطر) أو بطلب فعلي (E6).
+
+6.2 السيناريو 1: دورة الرحلة الكاملة (End-to-End Ride Lifecycle)
+  الخطوة                                      | الطبقات | الحالة
+  --------------------------------------------|---------|-----------------------------
+  1. اختيار الانطلاق/الوجهة على الخريطة        | Passenger → /locations → PostgreSQL | [مكتمل ومترابط]
+  2. تقدير الأجرة المسبق                       | Passenger → /pricing/estimate → fn_calculate_fare | [مكتمل ومترابط]
+  3. إنشاء طلب الرحلة                          | Passenger → POST /ride-requests → rideMobile.service.createRideRequest → ride_requests | [مكتمل ومترابط]
+  4. بث الطلب للسائقين المتاحين والإدارة       | Socket.IO: ride:request:new إلى drivers:online وadmin:live-map | [مكتمل ومترابط]
+  5. استقبال السائق الطلب                      | Driver SocketService.onNewRideRequest + GET /ride-requests/available | [مكتمل ومترابط]
+  6. قبول السائق (سباق سائقين)                 | Driver → POST /ride-requests/:id/accept → FOR UPDATE + trg_fn_rides_before_insert + UNIQUE(request_id) | [مكتمل ومترابط]
+  7. إنشاء rides وتحديث الطلب والسائق          | trg_fn_rides_after_insert | [مكتمل ومترابط]
+  8. إشعار الطرفين                            | ride:accepted إلى user:<passenger> وride:<id> وadmin | [مكتمل ومترابط]
+  9. انضمام الطرفين لغرفة الرحلة               | ride:join يتحقق من الطرفية/صلاحية المشرف | [مكتمل ومترابط]
+  10. بث GPS السائق                            | driver:location:send → upsert الموقع + ride_tracking كل 5 ثوانٍ → ride:location:update | [مكتمل ومترابط]
+  11. ظهور الموقع للراكب وللإدارة              | Passenger map + admin:live-map | [مكتمل ومترابط]
+  12. انتقالات الحالة                          | arriving → in_progress → completed عبر آلة الحالات | [مكتمل ومترابط]
+  13. حساب الأجرة النهائية                    | trg_fn_rides_before_update → fn_calculate_fare(pricing, actual_distance, actual_duration) | [مكتمل جزئياً] التطبيق السائق لا يرسل المسافة الفعلية فتُؤخذ التقديرية؛ المدة فعلية
+  14. نقاط الولاء وتحديث السائق               | trg_fn_rides_after_status_change | [مكتمل ومترابط]
+  15. التقييم وتحديث متوسط السائق              | POST /rides/:id/ratings → مشغلا التقييم | [مكتمل ومترابط]
+  16. تحديث KPIs الإدارة                       | vw_admin_dashboard_kpis | [مكتمل ومترابط]
+  الاستثناءات: payment_method لا يصل؛ include المجدولة غير مدعوم؛ لا إشعار FCM.
+  الحكم: النواة [مكتمل ومترابط]، والتفاصيل المالية [مكتمل جزئياً].
+
+6.3 السيناريو 2: الطوارئ الفوري (Real-Time SOS Flow)
+  الخطوة                                      | النتيجة الفعلية | الحالة
+  --------------------------------------------|-----------------|--------------------------
+  1. إطلاق SOS من الراكب                      | POST /sos → driverExtras.createSosAlert | [مكتمل جزئياً]
+  2. حفظ في sos_alerts                        | INSERT + trg_sos_party (طرف الرحلة والرحلة نشطة) | [مكتمل ومترابط]
+  3. بث لحظي للإدارة                          | لا يوجد أي emit في driverExtras.createSosAlert | [مفقود]
+  4. إشعار جهات اتصال الطوارئ                 | لا SMS ولا FCM ولا حتى إرجاع القائمة في هذا المسار | [مفقود]
+  5. ظهوره في لوحة الإدارة                    | فقط عبر تحديث/استعلام GET /admin/sos؛ الشريط اللحظي لا يعمل | [غير مترابط]
+  6. تدخل الإدارة وتحديث الحالة               | PATCH /admin/sos/:id → safety.updateSosAlertStatus → emit sos:alert:updated | [مكتمل ومترابط] على مستوى الخادم
+  7. انعكاس التحديث لدى المبلّغ               | Passenger لا يستمع إلى sos:alert:updated | [غير مترابط]
+  8. SOS من السائق                            | لا وجود له في تطبيق السائق | [مفقود]
+  الحكم: [غير مترابط / ربط مكسور].
+
+6.4 السيناريو 3: الشكاوى والمفقودات والعقوبات (Disputes, Lost Items & Bans)
+  الخطوة                                      | النتيجة | الحالة
+  --------------------------------------------|---------|------------------------------------------------
+  1. شكوى الراكب                              | POST /complaints → driverExtras.createComplaint → complaints | [مكتمل ومترابط]
+  2. ظهورها في لوحة الإدارة                   | GET /admin/complaints | [مكتمل ومترابط]
+  3. إشعار السائق                             | لا إشعار ولا حدث Socket عند إنشاء الشكوى | [مفقود]
+  4. قرار الإدارة                             | PATCH /admin/complaints/:id → admin_audit_logs | [مكتمل ومترابط]
+  5. بلاغ مفقود                               | POST /lost-items → driverExtras.createLostItem | [مكتمل جزئياً]
+     - يشترط contact_phone (لا يعتمد رقم المستخدم احتياطياً كما في safety.service)
+     - لا شاشة للمفقودات في تطبيقي الراكب والسائق
+  6. متابعة المفقودات في الإدارة              | GET/PATCH /admin/lost-items مع منع تغيير القرار النهائي + تدقيق | [مكتمل ومترابط]
+  7. حظر/تعليق حساب (users.status)             | updateUserStatus + revokeSession → REST لاحق 401 TOKEN_REVOKED | [مكتمل ومترابط] داخل العملية نفسها
+  8. عقوبة إيقاف سائق                         | adminOperations → drivers.approval_status='suspended', availability='offline' | [مكتمل جزئياً]
+     - لا يُبطل توكن السائق فوراً؛ التطبيق يعرف عند تحديث /auth/me
+     - السوكت قد يبقى في drivers:online حتى إعادة الاتصال، لكن القبول يرفضه المشغل
+  9. التوثيق في admin_audit_logs              | logAdminAction لكل إجراء إداري | [مكتمل ومترابط]
+  الحكم: [مكتمل جزئياً] مع انقطاعات إشعار السائق والتطبيقات.
+
+6.5 السيناريو 4: اعتماد السائق والمركبة (Driver Onboarding & Approval)
+  الخطوة                                      | النتيجة | الحالة
+  --------------------------------------------|---------|-------------------------------
+  1. تسجيل السائق                              | POST /auth/register/driver → users+user_roles+drivers(pending,offline) | [مكتمل ومترابط]
+  2. رفع الوثائق                              | Driver → POST /drivers/me/documents (file_url فقط من التطبيق) | [مكتمل جزئياً]
+  3. ظهورها للإدارة وتدقيقها                   | GET /admin/documents + PATCH /:id/review | [مكتمل ومترابط]
+  4. اعتماد السائق                            | PATCH /admin/drivers/:id/approval | [مكتمل ومترابط]
+  5. تغير الوضع في تطبيق السائق                | PendingApprovalScreen → refreshDriverStatus → /auth/me → DriverHomeScreen | [مكتمل جزئياً] لا دفع لحظي؛ يتطلب تحديثاً يدوياً
+  6. تفعيل المركبة والاتصال                    | vehicles.active شرط للتحول online + drivers.approved | [مكتمل ومترابط]
+  الحكم: [مكتمل ومترابط] وظيفياً، مع [مكتمل جزئياً] في رفع الوثيقة والإشعار.
+
+6.6 السيناريو 5: التسعير الموحد (Centralized Pricing Sync)
+  الخطوة                                      | النتيجة | الحالة
+  --------------------------------------------|---------|-------------------------------
+  1. الإدارة تعدل/تنشئ pricing_rules          | POST/PATCH /admin/pricing-rules | [مكتمل ومترابط]
+  2. حماية الأسعار المحجوزة                   | trg_fn_preserve_booked_pricing يرفض تعديل قاعدة مستخدمة (409 PRICING_RULE_IN_USE)
+  3. تحديث حاسبة الراكب والسائق تلقائياً      | fn_calculate_fare يُقرأ لحظياً عند كل تقدير/طلب؛ لا نسخ ثابتة في التطبيقات
+  4. تطبيع الذروة                             | surge_multiplier محفوظ ومعروض
+  الحكم: [مكتمل ومترابط].
+  تعارض موثّق: وثيقة المشروع تصف "السعر ثابتاً بعد تأكيد الطلب"، بينما التنفيذ
+  يعيد حساب الأجرة النهائية من المسافة والمدة الفعليتين عند الإكمال
+  (trg_fn_rides_before_update:779-781). حماية قاعدة السعر تضمن ثبات معاملات
+  التسعيرة المحجوزة، لكنها لا تجعل الأجرة النهائية مساوية للتقديرية.
+
+6.7 السيناريو 6: الولاء والمكافآت (Loyalty & Rewards Sync)
+  الخطوة                                      | النتيجة | الحالة
+  --------------------------------------------|---------|-------------------------------
+  1. الإدارة تضيف/تعدل مكافأة                  | POST/PATCH /admin/loyalty-rewards | [مكتمل ومترابط]
+  2. ظهورها للراكب                            | GET /passengers/me/wallet يجلب is_active | [مكتمل ومترابط] عند إعادة فتح الشاشة؛ لا بث لحظي
+  3. الاستبدال                               | POST /passengers/me/rewards/:id/redeem → fn_redeem_reward (FOR UPDATE) | [مكتمل ومترابط]
+  4. ظهور السجل في المحفظة والإدارة            | loyalty_transactions → wallet + /admin/loyalty-transactions | [مكتمل ومترابط]
+  5. إشعار الاستبدال                          | لا إشعار في مسار driverExtras (system.redeemLoyaltyReward هو من ينشئ إشعاراً)
+  الحكم: [مكتمل ومترابط] للسجل والرصيد، [مكتمل جزئياً] للإشعار والمحفظة المالية.
+  ملاحظة: "رصيد المحفظة" في التطبيق = نقاط الولاء × 10 (عرض)، وليس رصيداً نقدياً.
+
+6.8 السيناريو 7: مصفوفة توافق العقود
+  6.8.1 REST API Matrix (كل ما يستدعيه التطبيق فعلياً)
+  Consumer | Endpoint(s) | الخادم | الحالة | ملاحظة
+  ---------|-------------|--------|--------|--------
+  الراكب   | POST /auth/login, /register/passenger, /refresh, /logout, GET /me | auth.routes | مطابق | -
+  الراكب   | PATCH /users/profile | user.routes | جزئي | phone/email يُهمَلان
+  الراكب   | GET /passengers/me/wallet | driverExtras.routes | مطابق | عرض نقاط×10
+  الراكب   | POST /passengers/me/rewards/:id/redeem | driverExtras.routes | مطابق | fn_redeem_reward
+  الراكب   | GET /passengers/me/ratings | driverExtras.routes | مطابق | -
+  الراكب   | GET /vehicle-categories, /locations, /drivers/online-locations | pricing/driverExtras | مطابق | online-locations بلا صلاحية خاصة
+  الراكب   | POST /pricing/estimate | pricing.routes | مطابق | -
+  الراكب   | POST /ride-requests | rideMobile (فائز) | مطابق جزئي | يشترط العنوان/الإحداثيات
+  الراكب   | PATCH /ride-requests/:id/cancel | rideMobile (فائز) | مطابق | لا يطلب سبباً
+  الراكب   | GET /rides/active, /rides/history, /rides/:id | ridesRouter | مطابق | -
+  الراكب   | PATCH /rides/:id/status | rideMobile (فائز) | مطابق | ينتظر ride_status
+  الراكب   | POST /rides/:id/ratings | rideMobile (فائز) | مطابق | driverExtras
+  الراكب   | GET/PATCH /notifications, /read-all, /:id/read | driverExtras (فائز) | مطابق | شكل {unread_count,items}
+  الراكب   | GET/POST /complaints | driverExtras (فائز) | مطابق | -
+  الراكب   | GET /emergency-contacts | driverExtras (فائز، بلا مصادقة) | مطابق شكلاً | بلا is_primary
+  الراكب   | POST /sos | driverExtras (فائز) | مكسور | لا بث ولا إشعار
+  الراكب   | POST /lost-items | غير مستخدم في الواجهة | مفقود | الثابت موجود فقط
+  السائق   | POST /auth/login, /register/driver, /refresh, /logout, GET /me | auth.routes | مطابق | -
+  السائق   | PATCH /users/profile | user.routes | جزئي | phone/email يُهمَلان
+  السائق   | GET/PATCH /drivers/me | driver.routes | مطابق | -
+  السائق   | PATCH /drivers/me/availability | driver.routes | مطابق | صلاحية driver.availability.update
+  السائق   | PUT /drivers/me/location | driver.routes | مطابق | صلاحية driver.location.update
+  السائق   | GET/POST /drivers/me/vehicles | driver.routes | مطابق | -
+  السائق   | GET/POST /drivers/me/documents | driver.routes | جزئي | رابط فقط من التطبيق
+  السائق   | GET /drivers/me/wallet, /me/ratings | driverExtras.routes | مطابق | -
+  السائق   | POST /drivers/me/wallet/transfer-change | driverExtras.routes | وهمي | Map في الذاكرة
+  السائق   | GET /vehicle-categories | pricing.routes | مطابق | -
+  السائق   | GET /ride-requests/available, /scheduled | rideMobile.routes | مطابق | scheduled ليست مجدولة فعلاً
+  السائق   | POST /ride-requests/:id/accept | rideMobile.routes | مطابق | قفل ومشغل
+  السائق   | GET /rides/active, /history, /:id | ridesRouter | مطابق | -
+  السائق   | PATCH /rides/:id/status | rideMobile (فائز) | مطابق | ينتظر ride_status
+  السائق   | GET/PATCH /notifications, /read-all, /:id/read | driverExtras (فائز) | مطابق | REST فقط
+  السائق   | GET/POST /complaints | driverExtras (فائز) | مطابق | -
+  الإدارة  | /auth/login, /me, /logout, /password | auth.routes | مطابق | -
+  الإدارة  | /admin/users (+ /:id, /:id/status, /:id/roles), /admin/roles, /admin/audit-logs | user.routes | مطابق | -
+  الإدارة  | /admin/drivers (+ /:id, /:id/approval), /admin/documents (+ /:id/review, /:id/attachment), /admin/vehicles (+ /:id, /:id/status) | driver.routes | مطابق | -
+  الإدارة  | /admin/rides, /admin/rides/:id/cancel, /rides/:id | ride.routes | مطابق | -
+  الإدارة  | /admin/dashboard/kpis, /admin/settings, /admin/notifications, /admin/loyalty-rewards, /admin/loyalty-transactions | system.routes | مطابق | -
+  الإدارة  | /admin/reports/rides, /admin/reports/ratings | report.routes | مطابق | لا page/limit
+  الإدارة  | /admin/sos, /admin/complaints, /admin/lost-items (+ PATCH لكل منها) | safety.routes | مطابق | -
+  الإدارة  | /admin/vehicle-categories, /admin/pricing-rules, /admin/locations, /pricing/estimate, /locations | pricing.routes | مطابق | -
+  الإدارة  | /admin/bus-routes (+ /:id), /admin/violations (+ /:id, /:id/penalties) | adminOperations.routes | مطابق | جداول الترحيل
+  الإدارة  | /admin/live-locations | driver.routes | مطابق | rides.track
+  الإدارة  | Socket /socket.io + الأحداث | sockets | جزئي | لا الصوت ولا sos:alert:updated
+
+  6.8.2 Socket.IO Matrix
+  الحدث | الاتجاه | الغرفة | المُصدر | المستهلك | Payload | الحالة
+  ------|---------|--------|--------|----------|---------|-------
+  driver:availability:join | client→server | - | Driver | ride.socket.js:52 | {} | مطابق
+  driver:availability:leave | client→server | - | Driver | ride.socket.js:88 | {} | مطابق
+  driver:availability:sync | client→server | - | Driver | ride.socket.js:106 | {availability_status} | مطابق
+  ride:join | client→server | ride:<id> | Passenger/Driver | tracking.socket.js:51 | {ride_id} | مطابق
+  driver:location:send | client→server | - | Driver | tracking.socket.js:102 | ride_id, lat/lng, heading, speed_kmh | مطابق
+  passenger:location:send | client→server | - | Passenger | tracking.socket.js:247 | ride_id, lat/lng | مطابق (لا يستخدمها التطبيق إلا من الشاشة النشطة)
+  ride:request:new | server→client | drivers:online, admin:live-map, user:<driver> | rideMobile.service:333 / ride.service:482 | Driver/RideController | request row | مطابق
+  ride:request:taken | server→client | drivers:online | rideMobile.service:547 | Driver/RideController | request_id, ride_id, driver_id | مطابق
+  ride:request:cancelled | server→client | drivers:online, admin:live-map | rideMobile.service:805 | Driver/RideController | request_id, passenger_id | مطابق
+  ride:request:created | server→client | admin:live-map | ride.service:480 | Admin (لا يستمع) | request row | مكتمل جزئياً
+  ride:accepted | server→client | user:<passenger>, ride:<id>, admin:live-map | rideMobile.service:545 | Passenger/RideController | ride row | مطابق
+  ride:status:updated | server→client | ride:<id>, user:<p>, user:<d>, admin:live-map | rideMobile.service:659 / ride.service:859 / adminForceCancel:1043 | Passenger + Driver | ride row | مطابق (الإدارة لا تستمع بل تستعلم)
+  ride:location:update | server→client | ride:<id>, admin:live-map | tracking.socket.js:232 | Passenger + Admin | ride_id, driver_id, lat/lng, heading, speed_kmh, remaining_distance_km, eta_minutes, short_line, db_synced, timestamp | مطابق
+  passenger:location:update | server→client | ride:<id> | tracking.socket.js:295 | Driver (لا يستمع) | ride_id, passenger_id, lat/lng | مكتمل جزئياً (لا مستقبل)
+  driver_near_pickup/dropoff | server→client | ride:<id>, user:<p>, user:<d>, admin:live-map | proximity.service:84-88 | Passenger + Driver | ride_id, driver_id, passenger_id, distance_meters, eta_minutes, message, passenger_message | مطابق
+  driver:availability:update | server→client | admin:live-map | driver.controller:74 | Admin | user_id, approval_status, availability_status, updated_at | مطابق
+  driver:location:update | server→client | admin:live-map | driver.controller:84 | Admin | driver_id, lat, lng, timestamp | مطابق
+  sos:alert:new | server→client | admin:live-map, ride:<id> | safety.service:640-641 فقط | Admin | sos row + emergency_contacts | مكسور من مسار الراكب
+  sos:alert:updated | server→client | admin:live-map, ride:<id> | safety.service:758-759 | Admin (لا يستمع) / Passenger (لا يستمع) | sos row | مكتمل جزئياً
+  notification:new | server→client | user:<id> | system.service:233 و573 | لا يستمع إليه أي تطبيق | notification row | غير مترابط
+
+6.9 حصيلة الانقطاعات بين التطبيقات
+  1. SOS الراكب لا يصل لحظياً للإدارة (C2).
+  2. تحديث حالة SOS لا يصل للراكب (لا مستمع).
+  3. إشعارات notification:new لا تصل لأي تطبيق.
+  4. موقع الراكب يُبث للسائق ولا يستمع إليه السائق.
+  5. أحداث ride:request:created وride:status:updated على خريطة الإدارة لا تُستهلك واجهياً (تعتمد على استطلاع 15 ثانية).
+  6. تحويل الفكة لا يصل لمحفظة الراكب في القاعدة.
+  7. الدفع والمجدولة لا يعبران من الراكب إلى الخادم.
+  8. لا إشعار للسائق عند شكوى/مفقود/عقوبة (يظهر في /auth/me عند التحديث فقط).
+  9. مسارات SOS/المفقودات/الجهات مظللة بين خدمتين مختلفتي العقد.
+
+================================================================================
+7) مصفوفة تتبع المتطلبات الوظيفية لمشروع التخرج (RTM) وخطة الدفعات (Batches 1-10)
+================================================================================
+
+7.1 منهجية القياس
+  نسبة الإنجاز لكل متطلب = اكتمال الطبقات الفعلية (DB + Backend + الواجهات المعنية
+  + الترابط) وليس وجود ملف واحد. "معطى" يعني أن الطبقة موجودة وتعمل، و"فجوة" يعني
+  نقصاً محدداً. الحالة النهائية بأحد التصنيفات الخمسة المقررة.
+
+7.2 RTM العام (مطابقة المتطلبات الوظيفية)
+  # | المتطلب | DB | Backend | الراكب | السائق | الإدارة | الحالة | النسبة | الفجوة
+  --|---------|----|---------|--------|--------|---------|--------|-------|-------
+  R1 | سرعة وكفاءة طلب ومطابقة رحلة | ride_requests, rides, فهارس + قفل | rideMobile/ride | معطى | معطى | معطى | [مكتمل ومترابط] | 90% | لا خوارزمية إسناد دفعية؛ السائق يختار
+  R2 | الشفافية المالية والتسعير المسبق | pricing_rules + fn_calculate_fare | pricing/ride | معطى | معطى | معطى | [مكتمل ومترابط] | 85% | الأجرة النهائية تُعاد حسابتها؛ تعارض مع وثيقة "سعر ثابت"
+  R3 | الدفع المالي الموحد (نقد/محفظة) | rides.payment_method cash فقط | يتجاهل الحقل | واجهة وهمية | نقدي | n/a | [بيانات وهمية Mock] | 25% | لا خصم محفظة ولا أرصدة
+  R4 | التتبع اللحظي للرحلة | ride_tracking, driver_realtime_locations | sockets | معطى | معطى | معطى | [مكتمل ومترابط] | 85% | لا مشاركة مسار مع شخص موثوق
+  R5 | الأمان و SOS | sos_alerts + trg_sos_party | safety (مظلل) | معطى جزئياً | مفقود | معطى جزئياً | [غير مترابط / مكسور] | 35% | لا بث، لا إشعار جهات، لا SOS للسائق، لا صوت
+  R6 | المفقودات | lost_items + المشغل | safety/driverExtras | مفقود | مفقود | معطى | [مكتمل جزئياً] | 45% | لا واجهة للراكب/السائق، لا إشعار، contact_phone إلزامي في المسار الفائز
+  R7 | الشكاوى | complaints + المشغل | safety/driverExtras | معطى | معطى | معطى | [مكتمل ومترابط] | 80% | لا إشعار فوري للطرف المشتكى عليه
+  R8 | الولاء والمكافآت | loyalty_* + fn_redeem_reward | system/driverExtras | معطى | n/a | معطى | [مكتمل ومترابط] | 80% | رصيد المحفظة عرضي، لا إشعار استبدال من مسار الراكب
+  R9 | الإشعارات الفورية | notifications | system/driverExtras | معطى REST | معطى REST | إرسال معطى | [مكتمل جزئياً] | 45% | لا FCM/SMS، لا مستمع notification:new في أي تطبيق
+  R10| إدارة الأسطول والسائقين والوثائق | drivers, vehicles, driver_documents(+attachments) | driver.routes | n/a | معطى | معطى | [مكتمل ومترابط] | 85% | رفع الملف الثنائي من التطبيق مفقود
+  R11| اعتماد السائق والمركبة | approval enums + قيود | driver | n/a | معطى | معطى | [مكتمل ومترابط] | 80% | لا إشعار دفع عند الاعتماد
+  R12| التسعير والفئات والمعالم | pricing_rules, categories, locations | pricing | معطى | معطى | معطى | [مكتمل ومترابط] | 95% | -
+  R13| لوحة KPIs والتقارير الدورية | vw_admin_dashboard_kpis | system/report | n/a | n/a | معطى | [مكتمل جزئياً] | 80% | لا ترقيم خادمي في التقرير الحالي؛ تقييمات 100 صف
+  R14| المراقبة الحية للإدارة | مواقع الرحلات | tracking.socket + admin:live-map | n/a | n/a | معطى | [مكتمل ومترابط] | 85% | أحداث ride:status غير مستهلكة؛ SOS جزئي
+  R15| الشكاوى والعقوبات والتدقيق | violations/penalties + admin_audit_logs | adminOperations | n/a | أثر غير فوري | معطى | [مكتمل جزئياً] | 75% | لا إبطال توكن فوري عند إيقاف السائق
+  R16| إعدادات النظام | system_settings | system | n/a | n/a | معطى | [مكتمل ومترابط] | 90% | -
+  R17| RBAC والأدوار والصلاحيات | 7 أدوار/43 صلاحية + fn_* | requirePermission | n/a | n/a | معطى | [مكتمل ومترابط] | 90% | بعض المسارات تكتفي بـ authenticate (مثل online-locations)
+  R18| إدارة الحسابات والملفات | users/passengers/drivers | auth/user | معطى | معطى | معطى | [مكتمل جزئياً] | 70% | تحديث الهاتف/البريد غير مدعوم
+  R19| المصادقة والجلسات | users.password_hash | JWT | معطى | معطى | معطى | [مكتمل جزئياً] | 70% | مخزن الجلسات في الذاكرة
+  R20| السياقات المستخدمة: سيارة خاصة أو مقعد باص | vehicle_categories + bus_routes | category + bus routes admin | فئات فقط | فئات فقط | إدارة خطوط | [مكتمل جزئياً] | 40% | لا حجز مقعد باص في أي تطبيق؛ bus_routes إدارية فقط
+  R21| مشاركة الرحلة مع العائلة | - | - | مفقود | - | - | [مفقود] | 0% | -
+  R22| خيارات فورية/مجدولة | لا عمود scheduled_at | يتجاهل | واجهة | قائمة مجدولة وهمية | - | [بيانات وهمية Mock] | 20% | -
+  R23| الملاحة والتوجيه المدمج | - | - | - | خط هندسي فقط | - | [مكتمل جزئياً] | 30% | لا توجيه منعطفات ولا خدمة مسار طرق
+  R24| المحفظة المالية | لا جدول محفظة | Map للفكة | عرض مشتق | حساب أرباح | - | [مكتمل جزئياً] | 35% | لا أرصدة ولا قيود مالية حقيقية
+  R25| تقييمات وتحديث متوسط السائق | ratings + مشغلان | safety/driverExtras | معطى | معطى | معطى | [مكتمل ومترابط] | 90% | -
+  R26| الحظر والتعليق الفوري     | account_status + approval | user/driver | مفعول REST | مفعول عند التحديث | معطى | [مكتمل جزئياً] | 70% | لا إبطال توكن عند تعليق السائق
+  R27| نطاق البحث الجغرافي والإسناد | فهارس + Haversine | ride services | - | معطى | - | [مكتمل ومترابط] | 75% | لا فهارس مكانية (PostGIS اختياري غير مطبق)
+  R28| دعم العربية وUTF-8 وRTL | UTF8 + Asia/Aden | كل الطبقات | معطى | معطى | معطى | [مكتمل ومترابط] | 95% | -
+  R29| منع حقن SQL           | - | استعلامات معاملات | - | - | - | [مكتمل ومترابط] | 95% | لا اكتشاف آلي (اختبار أمني)
+  R30| منع Race Conditions | قيود فريدة + FOR UPDATE | معاملات | - | - | - | [مكتمل ومترابط] | 85% | معدل السائق الواحد يتم فحصه في المشغل؛ سباق إنشاء القاعدة قد يعطي 409 عاماً
+  R31| Control/Penalties/Reports | - | - | - | - | - | [مكتمل جزئياً] | 75% | تقارير بدون ترقيم خادمي + عقوبات دون إبطال جلسة
+
+7.3 RTM للسيناريوهات السبعة (ملخص)
+  السيناريو | الحالة | النسبة | الانقطاع الرئيسي
+  ----------|--------|-------|------------------
+  1 دورة الرحلة | [مكتمل ومترابط] | 85% | المسافة الفعلية غير محسوبة من التتبع؛ الدفع
+  2 SOS | [غير مترابط / مكسور] | 35% | لا بث من مسار الراكب؛ لا إشعار جهات؛ لا SOS للسائق
+  3 الشكاوى/المفقودات/العقوبات | [مكتمل جزئياً] | 60% | لا إشعار للسائق؛ المفقودات بلا واجهة؛ تعليق لا يبطل الجلسة
+  4 اعتماد السائق | [مكتمل ومترابط] | 80% | رفع ملف ثنائي من التطبيق؛ لا إشعار اعتماد
+  5 التسعير الموحد | [مكتمل ومترابط] | 90% | تعارض سياسة الأجرة النهائية مع الوثيقة
+  6 الولاء والمكافآت | [مكتمل ومترابط] | 78% | لا إشعار استبدال؛ الرصيد عرضي
+  7 توافق العقود | [مكتمل جزئياً] | 60% | 11 مجموعة مسارات مزدوجة + أحداث بلا مستهلك
+
+7.4 المتطلبات غير الوظيفية
+  NFR1 الأمان (JWT, RBAC, حقن SQL, تخزين): 68% — نقاط قوة في الصلاحيات والحقن،
+      وضعف في الجلسات بالذاكرة وHTTP والتخزين العادي.
+  NFR2 الأداء: 72% — فهارس جيدة، ترقيم اختياري في بعض القوائم، لكن عدّاد
+      الاتصالات وبعض الاستعلامات بلا حدود، وخريطة الإدارة تستطلع كل 15 ثانية.
+  NFR3 قابلية التوسع الأفقي: 35% — حالة الجلسات والسوكت والتنبيهات في ذاكرة العملية.
+  NFR4 التوثيق: 65% — OpenAPI موجود لكنه لا يغطي المسارات الأحدث، وREADME قديم.
+  NFR5 قابلية الاختبار: 65% — 39 اختباراً للخادم، لا اختبارات Flutter حقيقية
+      (widget_test الافتراضي).
+  NFR6 الوقت واللغة والتوطين: 95%.
+
+7.5 خطة الدفعات (Batches 1-10) والحالة الفعلية
+  الدفعة | المجال | الحالة | الدليل الحالي
+  -------|-------|--------|------------------
+  1 | النواة والأدوات وقاعدة البيانات | مكتملة | health.test (5) ناجحة؛ 30 جدولاً
+  2 | المصادقة والتسجيل وإدارة الجلسات | مكتملة | auth.test (6) ناجحة
+  3 | RBAC والصلاحيات والتفويض | مكتملة | rbac.test (3) ناجحة
+  4 | السائقون والمركبات والوثائق | مكتملة | driver.test (4) ناجحة
+  5 | محرك التسعير والكتالوج والمعالم | مكتملة | pricing.test (4) ناجحة
+  6 | طلبات الرحلات ودورة حياة rides | مكتملة جزئياً | ride.test (3) فاشلة من 3 بسبب تظليل المسارات
+  7 | الجودة والأمان والطوارئ | مكتملة جزئياً | safety.test (3) فاشلة من 3؛ SOS والتطبيقات غير مترابطة
+  8 | الولاء والإشعارات وKPIs والإعدادات | مكتملة (خادم) | system.test (3) ناجحة
+  9 | عمليات الإدارة والتقارير والمخالفات والباص | مكتملة | admin.phase6.test (4) ناجحة؛ الترحيلات
+  10| OpenAPI/Swagger وE2E الشامل | مكتملة جزئياً | /openapi.json و/docs موجودان؛ e2e.openapi (1) فاشل من 2؛ المواصفة لا تغطي rideMobile/driverExtras/report/adminOperations كلها
+
+7.6 نتيجة الاختبارات الحية (E5) بالتفصيل
+  الملف                    | اختبارات | ناجح | فاشل
+  -------------------------|----------|------|------
+  admin.phase6.test.js     |    4     |  4   |  0
+  auth.test.js             |    6     |  6   |  0
+  driver.test.js           |    4     |  4   |  0
+  e2e.openapi.test.js      |    2     |  1   |  1
+  health.test.js           |    5     |  5   |  0
+  pricing.test.js          |    4     |  4   |  0
+  rbac.test.js             |    3     |  3   |  0
+  ride.test.js             |    3     |  0   |  3
+  safety.test.js           |    3     |  0   |  3
+  socket.tracking.test.js  |    2     |  2   |  0
+  system.test.js           |    3     |  3   |  0
+  -------------------------|----------|------|------
+  الإجمالي                 |   39     | 32   |  7
+
+  تصنيف الإخفاقات السبعة:
+  F1 e2e.openapi:184 — إنشاء طلب رحلة بمعرّفات معالم → 400 (المسار الفائز يشترط العناوين).
+  F2 ride.test:148 — 400 بدل 409 عند فحص منع الراكب المشغول: المدقق رفض حمولة الطلب
+     (معرّفات معالم فقط) قبل الوصول إلى منطق ACTIVE_RIDE_EXISTS.
+  F3 ride.test:244 — 400 بدل 201 عند إنشاء طلب لاختبار آلة الحالات.
+  F4 ride.test:366 — 400 بدل 201 عند إنشاء طلب للإلغاء.
+  F5 safety.test:171 — 400 عند إنشاء طلب رحلة قبل اختبار التقييم.
+  F6 safety.test:289 — 400 عند POST /lost-items بلا contact_phone.
+  F7 safety.test:425 — GET /emergency-contacts بلا is_primary (undefined بدل false/true).
+  السبب الجذري المشترك لـF1-F6: تظليل المسارات (القسم 2.6). F7: اختلاف عقد
+  خدمتي جهات الطوارئ.
+  ملاحظة: هذا لا يعني أن 7 ميزات "لا تعمل من واجهة المستخدم"؛ تطبيق الراكب يرسل العناوين
+  فينجح، لكن اختبارات العقد والواجهات البديلة تفشل. التصنيف: [غير مترابط / ربط مكسور].
+
+================================================================================
+8) سجل المشاكل والثغرات المصنف حسب الأولوية (Prioritized Issues & Bugs Register)
+================================================================================
+  لكل مشكلة: الموقع (ملف:سطر/دالة)، الوصف الدقيق، الأثر، والحل التقني المقترح.
+
+8.1 [حرج Critical] — يمنع الترابط أو يُفسد سيناريو أساسياً
+  C1 | ازدواج/تظليل المسارات
+     الموقع: backend/src/routes/index.js:76-83، مع
+       rideMobile.routes.js:18,48,71,78,85 / driverExtras.routes.js:41-42,47-48,77-80 /
+       ride.routes.js:24,41,75,83 / safety.routes.js:37,54,69,84,94 / system.routes.js:52-54
+     الوصف: تركيب عائلتين متداخلتين لنفس الموارد؛ Express ينفذ الأولى دائماً.
+       المدققات والعقود مختلفة (العناوين، ride_status، contact_phone، is_primary).
+     الأثر: 7/39 اختباراً فاشلة على قاعدة نظيفة؛ عملاء API الموثقون يحصلون على 400؛
+       سلوك مختلف بحسب أي مستند يستخدمه المطور.
+     الحل: مسار واحد قانوني لكل مورد. إما دمج rideMobile داخل ride.routes أو
+       حذف النسخة القديمة، وكذلك safety/driverExtras. ثم توحيد المدقق والاستجابة
+       وتحديث OpenAPI والاختبارات.
+
+  C2 | SOS الراكب لا يُبث للإدارة لحظياً
+     الموقع: driverExtras.service.js:803-837 (createSosAlert) هو الفائز، مقابل
+       safety.service.js:608-645 (triggerSosAlert) المظلل، و
+       admin_dashboard/src/connection.jsx:20 (sos:alert:new).
+     الوصف: المسار الفائز يُدرج في sos_alerts فقط. لا emit، لا notification،
+       لا إرجاع لجهات الاتصال.
+     الأثر: نداء استغاثة حقيقي لا يظهر في غرفة العمليات إلا إذا حدّث المشرف الصفحة؛
+       لا يستطيع المشرف الاستجابة في الوقت الحقيقي.
+     الحل: خدمة SOS واحدة تستخدم io.to('admin:live-map').emit('sos:alert:new')->to
+       ('ride:<id>')، وتُنشئ إشعارات، وتُرجع جهات الاتصال؛ وإصلاح المسار المكرر.
+
+  C3 | تحويل الفكة إلى محفظة الراكب وهمي
+     الموقع: driverExtras.service.js:6 (walletChangeTransfers = new Map) و
+       :135-176 (transferChangeToPassengerWallet).
+     الوصف: العملية تُخزن في الذاكرة وتُعيد نجاحاً، دون أي كتابة في PostgreSQL
+       أو إيداع في رصيد الراكب.
+     الأثر: رصيد الراكب لا يتغير، والبيانات تضيع عند إعادة التشغيل، وتقرير
+       محفظة السائق يخصم مبلغاً لم يُودَع.
+     الحل: جدول wallet_transactions/ledger مع قيد مزدوج، معاملة ذرية:
+       خصم من محفظة السائق وإيداع في محفظة الراكب + سجل؛ أو حذف الزر حتى وجود المحفظة.
+
+  C4 | وسيلة الدفع "المحفظة الإلكترونية" غير مدعومة في القاعدة
+     الموقع: passenger_home_screen.dart:325-362 وpassenger_ride_controller.dart:317
+       مقابل database/schema.sql:321 (CHECK payment_method='cash') و
+       rideMobile.service.js (لا يقرأ payment_method).
+     الوصف: الواجهة تسمح باختيار wallet وتُرسله، والخادم يتجاهله؛ العمود يقبل cash فقط.
+     الأثر: ميزة مالية أساسية في العرض وهمية، وقد يُدفع نقداً دون علم المستخدم.
+     الحل: توسيع ENUM الدفع (cash, wallet) وخصم المحفظة ذرياً أو إخفاء الخيار حتى التنفيذ.
+
+  C5 | الرحلات المجدولة واجهة فقط
+     الموقع: passenger_ride_controller.dart:52-53,288-320،
+       rideMobile.validator.js لا يقبل scheduled_at، ولا عمود له في ride_requests.
+     الوصف: موعد الرحلة لا يُحفظ ولا يؤثر في شيء؛ الطلب يصبح pending الآن
+       وينتهي بعد 15 دقيقة.
+     الأثر: المستخدم يظن أنه حجز لاحقاً بينما يبحث عن سائق الآن.
+     الحل: عمود scheduled_at + حالات scheduled + مهمة تفعيل في الوقت + إشعار،
+       أو إزالة الخيار نهائياً.
+
+  C6 | لا دفع إشعارات حقيقي ولا مستمع notification:new
+     الموقع: masari_driver/pubspec.yaml (firebase_messaging غير مستخدمة)،
+       .env.example (FCM_SERVER_KEY)، socket_service.dart في التطبيقين
+       (لا on('notification:new'))، system.service.js:233,573.
+     الوصف: الخادم يُنشئ صفوف إشعارات ويبث الحدث أحياناً، لكن لا تطبيق يستمع
+       ولا واجهة دفع OS.
+     الأثر: السائق لا يعلم بالاعتماد أو الشكوى أو العقوبة إلا إذا فتح الشاشة؛
+       الراكب لا يعلم باستبدال مكافأة... إلخ.
+     الحل: تسجيل FCM للجهاز، تخزين الجهاز/الاشتراك، إرسال من الخادم، والاستماع
+       لـ notification:new لتحديث الشارة والقوائم.
+
+  C7 | جلسات التوكن في الذاكرة
+     الموقع: backend/src/utils/jwt.js:10-22 (refreshTokenStore، revokedAccessJtis،
+       userTokenVersions).
+     الوصف: كل حالة الإبطال والتدوير محلية في العملية.
+     الأثر: إعادة تشغيل الخادم تُبقي رموز الوصول القديمة صالحة وتُلغي كل رموز
+       التحديث؛ لا تعمل عدة نسخ؛ إبطال الحساب المعلق لا ينتقل بين العمليات.
+     الحل: تخزين جلسات/إصدارات في PostgreSQL أو Redis مع TTL، وربط jti بالجلسة.
+
+8.2 [عالي High] — يُضعف متطلباً أو تجربة أساسية
+  H1 | تطبيق السائق يفتقد SOS والمفقودات وجهات الطوارئ
+     الموقع: masari_driver/lib كامل (لا استدعاء /sos ولا /lost-items ولا
+       /emergency-contacts؛ grep لم يجد أثراً).
+     الأثر: المحور 3.6 من المتطلبات غير منفذ في التطبيق.
+     الحل: شاشات SOS أثناء الرحلة، متابعة المفقودات، وجهات الطوارئ.
+
+  H2 | تطبيق الراكب بلا واجهة للمفقودات وبلا مشاركة مسار
+     الموقع: لا شاشة تستخدم ApiEndpoints.lostItems؛ لا ميزة share.
+     الأثر: متطلب "مركز المفقودات" و"مشاركة المسار مع العائلة" غير محققين للمستخدم.
+     الحل: شاشة بلاغ مفقود مربوط برقم الرحلة + رابط تتبع عام محدود الصلاحية.
+
+  H3 | تعديل الهاتف/البريد يعرض نجاحاً دون تنفيذ
+     الموقع: passenger_profile_screen.dart:192-217 وdriver_profile_screen.dart:247-267،
+       user.validator.js:38-44 (allowedFields لا تحوي phone/email).
+     الأثر: المستخدم يظن أن بياناته تحدثت، والخادم لا يفعل.
+     الحل: دعم الحقول في الخدمة والمدقق (مع تحقق الملكية/التفرد)، أو تعطيل الحقول
+       وإظهار أنها غير قابلة للتعديل.
+
+  H4 | جهات اتصال الطوارئ: تنفيذان مختلفان وبيانات وصفية في الذاكرة
+     الموقع: safety.service.js:8,776-905 وdriverExtras.service.js (listEmergencyContacts)،
+       جدول emergency_contacts عام (خدمات) لا يخص مستخدماً.
+     الأثر: is_primary/relationship لا يُحفظان؛ قراءة وكتابة تمران عبر خدمتين
+       مختلفتين؛ لا يمكن للراكب إدارة عدة جهات اتصال خاصة به.
+     الحل: جدول user_emergency_contacts(user_id, name, phone, relationship,
+       is_primary) أو إعادة استخدامه مع owner_id، وخدمة واحدة.
+
+  H5 | إنشاء بلاغ مفقود يفشل بلا contact_phone ولا يُشعر السائق
+     الموقع: driverExtras.service.js:764-798 (المسار الفائز)، safety.service.js:423-456
+       (احتياطي رقم المستخدم).
+     الأثر: التطبيقات التي لا ترسل الرقم تحصل على 400؛ السائق لا يعلم بالبلاغ.
+     الحل: توحيد المسار، اعتماد رقم الحساب احتياطياً، وإشعار السائق عبر Socket/إشعار.
+
+  H6 | عنوان الخادم المثبت والنقل غير الآمن وتخزين التوكن
+     الموقع: masari_passenger/api_endpoints.dart:5-6، masari_driver/api_endpoints.dart:5-6،
+       AndroidManifest usesCleartextTraffic=true، SharedPreferences في dio_client.
+     الأثر: التطبيق لا يعمل على خادم آخر دون إعادة بناء؛ HTTP يسرّب التوكنات على الشبكة؛
+       التخزين العادي قابل للقراءة على جهاز مروّض.
+     الحل: --dart-define/baseUrl مع بيئات، HTTPS إلزامي في الإنتاج،
+       flutter_secure_storage للتوكنات، وتقييد cleartext للتنمية.
+
+  H7 | رفع الوثائق من التطبيق بالرابط النصي فقط
+     الموقع: driver_documents_screen.dart:237-239 (رابط عينة افتراضي)،
+       profile_controller.dart:96-143 (file_url).
+     الأثر: لا يرسل ملفاً حقيقياً؛ الإدارة قد ترى رابطاً خارجياً وهمياً.
+     الحل: file_picker + قراءة bytes + base64/content_type (الخادم يدعمهما)،
+       ومعاينة داخل التطبيق.
+
+  H8 | تعليق السائق لا يُنفذ فوراً على جلسته
+     الموقع: adminOperations.routes.js:135-140 (تحديث drivers فقط)،
+       auth.middleware.js:73 يفحص users.status لا driver approval.
+     الأثر: السائق الموقوف يبقى قادراً على استدعاء مسارات السائق العامة حتى انتهاء التوكن؛
+       قبول الرحلات مرفوض بالمشغل لكن التجربة غير حاسمة.
+     الحل: استدعاء revokeSession(userId, revokeAllForUser) داخل معاملة العقوبة أو بعدها،
+       وإشعار Socket.
+
+  H9 | ترقيم صفحات تقرير الرحلات من العميل
+     الموقع: backend/src/routes/report.routes.js:41-73 (لا page/limit)،
+       admin_dashboard/src/reports.jsx:18-19,33-42 (slice محلي).
+     الأثر: تنزيل حتى 5000 صف إلى المتصفح لكل فلتر؛ الترقيم لا يقلل الحمل.
+     الحل: دعم page/limit في الخادم والواجهة مع الحفاظ على CSV الكامل (كانت هذه
+       إضافة مدّعاة سابقاً لكنها غير موجودة في الكود الحالي).
+
+  H10 | تنبيه SOS الإداري بلا صوت واعتماد على حدث مكسور
+     الموقع: admin_dashboard/src/main.jsx:49-55,64 (شريط فقط)،
+       connection.jsx:20، وC2.
+     الأثر: قد لا يلاحظ المشرف نداء استغاثة.
+     الحل: إصلاح C2 + صوت/اهتزاز + تأكيد استجابة إلزامي + عدّاد نداءات نشطة.
+
+  H11 | مواصفة OpenAPI ناقصة
+     الموقع: backend/src/docs/openapi.spec.js (895 سطراً) لا يوثق عائلات
+       rideMobile (/rides/active, /history, /ride-requests/available...)،
+       driverExtras، report، adminOperations، ولا بعض مسارات الإدارة.
+     الأثر: Batch 10 غير مكتمل؛ المطورون والاختبارات الآلية لا تعرف العقد.
+     الحل: توليد المواصفة من المسارات المسجلة (أو تحقق آلي) وتغطية كل مسار.
+
+8.3 [متوسط Medium]
+  M1 | محدد المعدل فقط على تسجيل الدخول وفي الذاكرة
+     الموقع: auth.routes.js:16-20,32؛ rateLimiter.middleware.js.
+     الأثر: هجمات الحشو على باقي المسارات غير محدودة؛ لا يعمل عبر نسخ متعددة.
+     الحل: limiter عام لكل IP/مستخدم مع مخزن مشترك (Redis/PostgreSQL) وتوسيع
+       الحد على /auth و/pricing و/rides.
+  M2 | CORS الافتراضي '*'
+     الموقع: backend/src/config/env.js:12-21، app.js:26-32، sockets/index.js:45-49.
+     الأثر: أي أصل يمكنه استدعاء API؛ مع التوكنات في localStorage يزيد الخطر.
+     الحل: قائمة أصول مغلقة في الإنتاج.
+  M3 | توكنات الإدارة في localStorage
+     الموقع: admin_dashboard/js/api.js:6-7.
+     الأثر: XSS يسرق الجلسة.
+     الحل: HttpOnly Secure SameSite Cookies أو تخزين قصير العمر مع تدوير.
+  M4 | مخازن/مجموعات تنمو بلا حدود
+     الموقع: tracking.socket.js:7 (lastDriverSyncMap)، proximity.service.js:8،
+       jwt.js:10-22.
+     الأثر: تسريب ذاكرة تدريجي في تشغيل طويل.
+     الحل: TTL/LRU وتنظيف عند إغلاق الرحلة/الاتصال.
+  M5 | مسارات إشعارات مزدوجة وتوافق قديم
+     الموقع: driverExtras.routes.js:38-42 وsystem.routes.js:45-59.
+     الأثر: شكلان للاستجابة ومسؤولان مختلفان لنفس الوظيفة.
+     الحل: توحيد.
+  M6 | كود لوحة JS قديم ميت
+     الموقع: admin_dashboard/js/app.js, router.js, actions.js, modal.js, toast.js,
+       pages/*.js.
+     الأثر: يضلل المطورين والمراجعين؛ حجم مستودع زائد.
+     الحل: حذف بعد التأكد من عدم استخدامه في dist.
+  M7 | أرقام وأوصاف قديمة في README وOpenAPI
+     الموقع: README.md ("21 جدولاً")، openapi.spec.js:131 ("15 دالة/26 مشغلاً/41 صلاحية").
+     الأثر: اختلاف التوثيق عن الواقع (30 جدولاً، 16 دالة، 27 مشغلاً، 43 صلاحية).
+     الحل: تحديث الحقائق أو توليدها.
+  M8 | أوصاف استخدام الموقع في iOS غائبة
+     الموقع: masari_passenger/ios/Runner/Info.plist وdriver.
+     الأثر: Geolocator يفشل/يُرفض على iOS.
+     الحل: NSLocationWhenInUseUsageDescription وNSLocationAlways... حسب الحاجة.
+  M9 | حزم معلنة بلا استخدام
+     الموقع: masari_driver/pubspec.yaml (firebase_messaging، google_maps_flutter).
+     الأثر: حجم وتبعيات وتوقعات مضللة.
+     الحل: إزالة أو استخدام فعلي.
+  M10 | كلمات مرور بذور معروفة
+     الموقع: database/schema.sql:1091-1099 (Password@123).
+     الأثر: إن بقيت في الإنتاج فهي باب مفتوح.
+     الحل: بذور مطوّر فقط + إلزام تغيير كلمة المرور عند أول دخول.
+  M11 | الأجرة النهائية تعتمد المسافة التقديرية
+     الموقع: rideMobile.service.js:608-616 (actualDistance = estimated عند غياب القيمة)،
+       وصفحة السائق لا ترسل المسافة الفعلية.
+     الأثر: الأجرة النهائية ليست مبنية على المسار المسجل في ride_tracking.
+     الحل: حساب المسافة من نقاط التتبع المثبتة أو إلزام السائق بإدخالها، وفحص حد معقول.
+  M12 | عناوين خرائط Google والترميز العكسي بلا مفتاح/سياسة
+     الموقع: ibb_interactive_map.dart (mt1.google.com) وreverse_geocoding (Nominatim).
+     الأثر: مخاطر شروط استخدام وحدود تدفق واعتماد على طرف ثالث.
+     الحل: مزود خرائط رسمي بمفتاح أو خرائط محلية (PMTiles) مع احترام الشروط.
+  M13 | لا فهارس مكانية
+     الموقع: database/migrations/03_optional_spatial_indexes.sql (اختياري غير مطبق).
+     الأثر: أداء البحث الجغرافي على حجم كبير يتدهور.
+     الحل: PostGIS أو فهارس GiST/المهارة عند الحاجة.
+  M14 | ابتلاع الأخطاء في التطبيقات
+     الموقع: أمثلة: passenger ride controller :117,:131,:163؛ driver controllers عدة catch (_) {}.
+     الأثر: فشل صامت وتجربة مستخدم غامضة.
+     الحل: تسجيل/إظهار أخطاء قابلة للاسترجاع فقط، مع تمييز 401/403.
+  M15 | حالة المعالجة في الوثائق غير مكتملة (models/server) — جميع المعالجات مغلفة لكن بعض مسارات الرسائل لا تُغطى باختبارات.
+     الحل: اختبارات عقود لكل مسار.
+
+8.4 [تحسيني Low]
+  L1 | getVehicleCategoryById دالة غير مستهلكة (pricing.service.js:121).
+  L2 | backend/config/db.js إعادة تصدير توافقية غير مستخدمة.
+  L3 | backend/scripts/demo_tracking.js أداة تطوير تتطلب تشغيل الخادم والبذور.
+  L4 | تعليقات/أرقام قديمة (README، وصف الحزم "A new Flutter project.").
+  L5 | سجلات console في بيئة التطوير فقط (مقبولة).
+  L6 | widget_test.dart في التطبيقين افتراضي (لا يختبر شيئاً).
+  L7 | تكرار ملفات SQL القديمة في database/ (masari_db_schema_and_seed.sql، إلخ) يربك أي نسخة معتمدة.
+  L8 | معالج جمع النقاط في المشغل يستخدم MAX(setting_value)NUMERIC بدل قراءة صف واحد (يفيد عملياً لكنه غريب).
+  L9 | لا rate limit على محاولات استبدال المكافآت.
+  L10| هيكل النقل لا توجد فيه متغيرات بيئة للتطبيقات (hardcoded).
+  L11| لا مؤشرات loading/empty موحدة في بعض شاشات التطبيقات (تُبتلع الأخطاء).
+  L12| ملفات .bundle في الجذر (MASARI_ADMIN_STEP6/8) زائدة ولا معنى لها في المستودع.
+
+8.5 ملخص الأعداد حسب الأولوية
+  حرج: 7 | عالي: 11 | متوسط: 15 | تحسيني: 12 | الإجمالي: 45.
+
+================================================================================
+9) خطة العمل التنفيذية للوصول إلى جاهزية 100% لمناقشة مشروع التخرج
+   (Actionable Roadmap)
+================================================================================
+  الأولوية: المرحلة 0 والمرحلة 1 إلزاميتان قبل أي استكمال للدفعة 10؛ الباقي
+  بحسب الوقت المتاح. الزمن تقديري للمطور الواحد.
+
+  المرحلة 0 — إيقاف النزيف والترابط (يومان)
+   1. توحيد المسارات المزدوجة (C1): لكل مورد ملف مسار واحد ومدقق واحد:
+      - ride: إبقاء rideMobile (المستخدم من التطبيقات) ودمج ما ينقص من ride.routes
+        (أو العكس) ثم حذف الآخر من index.js.
+      - safety: إبقاء safety.routes (الأكثر اكتمالاً في SOS والإشعار) وحذف
+        مرادفات driverExtras أو تحويلها إلى aliases تستدعي نفس الخدمة.
+      - notifications: واحد فقط.
+      - emergency-contacts: قراءة واحدة بمصادقة.
+   2. تشغيل الاختبارات 39 وإصلاح أي عقد: يجب أن تصبح 39/39.
+   3. تحديث OpenAPI بالمسارات الموحدة.
+   معيار القبول: لا مجموعتين لنفس المسار في index.js، و39/39، وe2e.openapi يمر.
+
+  المرحلة 1 — SOS حقيقي من الطرفين (3-5 أيام)
+   1. خدمة SOS واحدة: إدراج + بث sos:alert:new للإدارة وغرفة الرحلة + إشعار.
+   2. إشعار جهات الطوارئ (SMS عبر بوابة أو FCM للجهة إن وُجدت؛ على الأقل عرض
+      أرقامها ونسخها/اتصال مباشر من التطبيق).
+   3. زر SOS في تطبيق السائق أثناء الرحلة + شاشة متابعة حالته.
+   4. مستمع sos:alert:updated في التطبيقين.
+   5. صوت/اهتزاز في لوحة الإدارة عند sos:alert:new + شريط استجابة.
+   معيار القبول: SOS راكب → شريط الإدارة خلال ثانية؛ تحديث الحالة → يظهر عند الراكب؛
+   SOS سائق → يظهر في الإدارة.
+
+  المرحلة 2 — المحفظة والدفع الحقيقي (5-8 أيام)
+   1. جدول wallet_ledger (id, user_id, ride_id, type, amount, direction,
+      balance_after, created_by, created_at) وقيد الرصيد في جدول wallets.
+   2. تحويل الفكة معاملة ذرية بين محفظة السائق ومحفظة الراكب + تدقيق.
+   3. توسيع payment_method إلى (cash, wallet) وخصم المحفظة عند الإكمال أو إزالة
+      الخيار حتى التنفيذ.
+   4. ربط رصيد المحفظة في التطبيق بالرصيد الحقيقي لا النقاط×10.
+   معيار القبول: تحويل 200 يزيد رصيد الراكب 200 في القاعدة ويظهر بعد إعادة التشغيل،
+   ورفض عند الرصيد غير الكافي.
+
+  المرحلة 3 — الإشعارات الحقيقية (3-5 أيام)
+   1. FCM: تسجيل توكن الجهاز في جدول device_tokens، إرسال من الخادم عند الأحداث
+      (اعتماد، رفض، شكوى، مفقود، عقوبة، استبدال مكافأة، عقوبة SOS).
+   2. الاستماع لـ notification:new في التطبيقين لتحديث الشارة والقائمة.
+   3. بديل SMS لجهات الطوارئ إن أمكن.
+   معيار القبول: اعتماد سائق → إشعار يصل هاتفه؛ شكوى على سائق → إشعار.
+
+  المرحلة 4 — المجدولة أو إزالتها (2-3 أيام)
+   1. إضافة scheduled_at و ride_request_status='scheduled' (أو درس مخصص)
+      ومهمة مجدولة تُفعّل الطلب في وقته.
+   2. إن لم يكن ممكناً: إزالة الخيار من التطبيق وقائمة السائق.
+   معيار القبول: رحلة الساعة 18:00 لا تتحول إلى pending قبل وقتها.
+
+  المرحلة 5 — المفقودات والمشاركة (3-4 أيام)
+   1. شاشة بلاغ مفقود في الراكب (مربوطة برقم الرحلة) وشاشة متابعة/استجابة في السائق.
+   2. استخدام رقم هاتف الحساب احتياطياً.
+   3. إشعار السائق عند البلاغ.
+   4. مشاركة مسار رحلة برابط مؤقت للقراءة العامة المحدودة.
+   معيار القبول: بلاغ راكب يظهر للسائق والإدارة، ورد الإدارة يظهر للراكب.
+
+  المرحلة 6 — الوثائق والمرفقات من التطبيق (2-3 أيام)
+   1. اختيار ملف (file_picker) وقراءة bytes وإرسال base64/content_type.
+   2. معاينة الوثيقة المعتمدة/المرفوضة داخل التطبيق.
+   معيار القبول: رفع PDF/JPEG حقيقي يظهر في لوحة الإدارة عبر /admin/documents/:id/attachment.
+
+  المرحلة 7 — الأمان والجلسات والتشغيل (3-5 أيام)
+   1. جلسات في PostgreSQL/Redis + jti وإبطال فوري عند تعليق الحساب/السائق.
+   2. HTTPS + إعداد CORS مغلق + رؤوس أمان، وإزالة cleartext في الإنتاج.
+   3. flutter_secure_storage للتوكنات.
+   4. rate limiting عام بمخزن مشترك.
+   5. قاعدة بيانات بذور مطوّر فقط وتغيير كلمة المرور عند أول دخول.
+   معيار القبول: إعادة تشغيل الخادم لا تُبقي جلسة مسروقة صالحة؛ تعليق السائق يُعيد 401 فوراً.
+
+  المرحلة 8 — الدفعة 10 والعقود (3-5 أيام)
+   1. OpenAPI يغطي كل المسارات المسجلة (يمكن مولّد من تعريفات Express).
+   2. اختبار عقد لكل مسار يستدعيه تطبيق (جدول 6.8.1) + اختبار السيناريوهات السبعة E2E.
+   3. اختبارات Flutter widget/integration (على الأقل اختبارات التطبيقات الأساسية).
+   4. توثيق README بالأرقام الحقيقية.
+   معيار القبول: لا اختلاف بين OpenAPI والمسارات؛ 7/7 سيناريوهات لها اختبار آلي.
+
+  المرحلة 9 — جاهزية المناقشة (يومان)
+   1. إعادة بناء قاعدة عرض نظيفة (schema + ترحيلات + بذور).
+   2. سيناريو عرض حي: راكب يطلب → سائق يقبل → تتبع → إكمال → تقييم → SOS →
+      شكوى → عقوبة → تقرير.
+   3. تشغيل 39/39 وتقرير الاختبارات النهائي.
+   4. أرشفة الأدلة (نتائج الاختبارات، لقطات الخريطة، CSV).
+   معيار القبول: العرض الحي يعمل من البداية للنهاية دون خطأ، مع SOS فعلي.
+
+9.1 ترتيب الجهد الكلي
+  المراحل 0-1 حاسمة للترابط (~أسبوع).
+  المراحل 2-3 ترفع الجاهزية الوظيفية (~أسبوعان).
+  المراحل 4-6 استكمال المتطلبات (~أسبوعان).
+  المراحل 7-9 جودة وتسليم (~أسبوعان).
+  الإجمالي ≈ 6 أسابيع لمطور واحد، أو ≈ 3 أسابيع لمطورين متوازيين.
+
+9.2 مؤشرات القبول النهائية (Definition of Done)
+  [ ] 39/39 اختبار خادم ناجح على قاعدة نظيفة.
+  [ ] مسار واحد لكل مورد في index.js (لا تظليل).
+  [ ] SOS من الراكب والسائق يظهر لحظياً في الإدارة ويُحدَّث عند المبلّغ.
+  [ ] تحويل الفكة يغيّر رصيد الراكب في القاعدة بعد إعادة التشغيل.
+  [ ] لا خيار واجهة بلا تنفيذ خادمي (الدفع، المجدولة).
+  [ ] OpenAPI يغطي كل المسارات.
+  [ ] 7/7 سيناريوهات ترابط موثقة باختبار.
+  [ ] إعادة تشغيل الخادم لا تُبقي جلسات قديمة صالحة.
+  [ ] العرض الحي للمناقشة يعمل على قاعدة نظيفة.
+
+================================================================================
+ملحق أ) أدلة هذه الجولة ومسار إعادة إنتاجها
+================================================================================
+  قاعدة التحقق: PostgreSQL 18.3 معزولة على 127.0.0.1:55441 في .admin-review/pg
+  (لم تُلمس masari_db ولا خادم 5432 المحلي).
+
+  إعادة بناء قاعدة نظيفة:
+    psql -h 127.0.0.1 -p 55441 -U postgres -d postgres -c "DROP DATABASE IF EXISTS audit_tests WITH (FORCE);"
+    psql -h 127.0.0.1 -p 55441 -U postgres -d postgres -c "CREATE DATABASE audit_tests WITH ENCODING 'UTF8';"
+    psql -h 127.0.0.1 -p 55441 -U postgres -d audit_tests -v ON_ERROR_STOP=1 -f database/schema.sql
+    psql ... -f database/migrations/20261122_admin_operations.sql
+    psql ... -f database/migrations/20261125_pricing_integrity.sql
+    psql ... -f database/migrations/20261202_driver_document_attachments.sql
+
+  تشغيل الاختبارات (من backend، بعد ضبط متغيرات البيئة):
+    DB_HOST=127.0.0.1 DB_PORT=55441 DB_NAME=audit_tests DB_USER=postgres
+    DB_PASSWORD=<.admin-review/password> NODE_ENV=test JWT_SECRET=... npm test
+  المخرجات الكاملة: .admin-review/audit-tests.log
+  أداة التحقق من المسارات: .admin-review/probe-routes.cjs (مخرجاتها في القسم 2.6).
+
+  ملاحظة نظافة: لم تُعدّل أي ملفات إنتاج بيد المدقق؛ الملفات المضافة هي تقرير التدقيق
+  وأدوات التحقق في .admin-review فقط.
+
+================================================================================
+نهاية التقرير
+================================================================================
+

@@ -1,5 +1,5 @@
 import React from 'react';
-import {Badge, Button, Card, Filters, Form, Pagination, Private, Status, Table, Title, can, date, money, note, number, select, statuses, useAction, useList, useResource, useUI} from './shared';
+import {Badge, Button, Card, Filters, Form, Pagination, Private, Status, Table, Title, can, date, money, note, number, select, statuses, useAction, useList, useLiveReload, useResource, useUI} from './shared';
 
 export function RideDetails({id}) {
   const resource = useResource(`/rides/${id}`), r = resource.data;
@@ -24,7 +24,7 @@ export function RideDetails({id}) {
         <p>آخر نقطة محفوظة في تتبع هذه الرحلة: {points.length ? `(${points[0].latitude}, ${points[0].longitude}) — وقت حفظها: ${date(points[0].recorded_at)}` : 'لا توجد نقطة مسجلة'}</p>
         <p className="text-xs text-gray-500">سجل ride_tracking يُحفَظ دوريًا؛ قد يكون آخر موقع للسائق على الخريطة أحدث منه.</p>
       </Card>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[['القبول','accepted_at'],['الوصول','arrived_at'],['الانطلاق','started_at'],['الإكمال','completed_at'],['الإلغاء','cancelled_at']].map(([label,key]) => <Card key={key}><p>{label}</p><strong className="text-xs">{date(r[key])}</strong></Card>)}</div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">{[['الطلب','requested_at'],['القبول','accepted_at'],['الوصول','arrived_at'],['الانطلاق','started_at'],['الإكمال','completed_at'],['الإلغاء','cancelled_at']].map(([label,key]) => <Card key={key}><p>{label}</p><strong className="text-xs">{date(r[key])}</strong></Card>)}</div>
       <Card><p>الأجرة المقدرة: {money(r.estimated_fare)} — النهائية: {money(r.final_fare)}</p>
         <p>المسافة المقدرة / الفعلية: {r.estimated_distance_km} / {r.actual_distance_km ?? '—'} كم</p>
         <p>المدة المقدرة / الفعلية: {r.estimated_duration_minutes} / {r.actual_duration_minutes ?? '—'} دقيقة</p>
@@ -41,6 +41,7 @@ export function useRideDetails() {
 }
 export default function Rides() {
   const list = useList('/admin/rides'), show = useRideDetails(), act = useAction();
+  useLiveReload(list.reload, 'masari:ride:update');
   return <><Title>مراقبة الرحلات والعمليات</Title>
     <Card className="mb-4"><Form id="ride-lookup-form" fields={[number('ride','رقم الرحلة (وليس رقم الطلب)',{min:1,step:1})]} submitText="فتح التفاصيل" onSubmit={v => show(v.ride)}/></Card>
     <Card><Filters id="rides-filters" list={list} fields={[select('status','الحالة',{'':'كل الحالات',...statuses}),number('driver_id','رقم السائق',{min:1}),number('passenger_id','رقم الراكب',{min:1})]}/><Status resource={list}/>

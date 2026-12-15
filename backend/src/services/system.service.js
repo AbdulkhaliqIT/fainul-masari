@@ -595,7 +595,13 @@ const getAdminDashboardKpisAndAnalytics = async () => {
     recentRidesRes,
     recentActivityRes
   ] = await Promise.all([
-    db.query('SELECT * FROM vw_admin_dashboard_kpis'),
+      db.query(`SELECT k.*,
+        (SELECT COUNT(*) FROM users) AS total_users,
+        (SELECT COUNT(*) FROM drivers) AS total_drivers,
+        (SELECT COUNT(*) FROM drivers WHERE availability_status = 'on_trip') AS on_trip_drivers,
+        (SELECT COUNT(*) FROM drivers WHERE availability_status = 'offline') AS offline_drivers,
+        (SELECT COUNT(*) FROM rides WHERE ride_status = 'cancelled') AS cancelled_rides
+        FROM vw_admin_dashboard_kpis k`),
     db.query('SELECT ride_status AS status, COUNT(*)::int AS count FROM rides GROUP BY ride_status ORDER BY ride_status'),
     db.query(
       'SELECT request_status AS status, COUNT(*)::int AS count FROM ride_requests GROUP BY request_status ORDER BY request_status'

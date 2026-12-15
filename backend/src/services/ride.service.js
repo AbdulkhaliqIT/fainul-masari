@@ -38,6 +38,7 @@ const formatRideRequestRow = (row, extra = {}) => ({
 const formatRideRow = (row, extra = {}) => ({
   ride_id: Number(row.ride_id),
   request_id: Number(row.request_id),
+  requested_at: row.requested_at,
   passenger_id: Number(row.passenger_id),
   passenger_name: row.passenger_name || undefined,
   passenger_phone: row.passenger_phone || undefined,
@@ -116,6 +117,7 @@ const RIDE_HYDRATED_SELECT_SQL = `
     r.*,
     rq.category_id,
     rq.pricing_id,
+    rq.requested_at,
     rq.pickup_location_id,
     rq.pickup_address,
     rq.pickup_latitude,
@@ -194,20 +196,15 @@ const getHydratedRideWithExecutor = async (executor, rideId) => {
   });
 };
 
-const emitSocketEventSafe = (room, event, payload) => {
-  const io = getIo();
-  if (io) {
-    io.to(room).emit(event, payload);
-  }
-};
-
 /**
  * 1. إنشاء طلب رحلة جديد للراكب (مع تحويل الطلبات المنتهية زمنياً إلى expired تلقائياً)
  */
 const createRideRequest = async (passengerUserId, payload) => {
-  return db.withTransaction(async (client) => {
+  const { request, nearbyDrivers } = await db.withTransaction(async (client) => {
     const passRes = await client.query(
-      'SELECT * FROM passengers WHERE user_id = $1 FOR UPDATE',
+      `SELECT u.full_name, u.phone
+       FROM passengers p JOIN users u ON u.user_id = p.user_id
+       WHERE p.user_id = $1 FOR UPDATE OF p`,
       [passengerUserId]
     );
     if (passRes.rows.length === 0) {
@@ -220,7 +217,7 @@ const createRideRequest = async (passengerUserId, payload) => {
        SET request_status = 'expired'
        WHERE passenger_id = $1
          AND request_status = 'pending'
-         AND expires_at < now()`,
+         AND expires_at <= now()`,
       [passengerUserId]
     );
 
@@ -341,6 +338,8 @@ const createRideRequest = async (passengerUserId, payload) => {
        JOIN pricing_rules pr
          ON pr.category_id = vc.category_id
         AND pr.is_active = TRUE
+        AND pr.effective_from <= now()
+        AND (pr.effective_to IS NULL OR pr.effective_to > now())
        WHERE vc.is_active = TRUE
           AND ${catCondition}
         FOR SHARE OF pr`,
@@ -467,7 +466,8 @@ const createRideRequest = async (passengerUserId, payload) => {
       );
 
     const formatted = formatRideRequestRow(
-      { ...requestRow, category_code, category_name },
+      { ...requestRow, category_code, category_name, passenger_name: passRes.rows[0].full_name,
+        passenger_phone: passRes.rows[0].phone },
       {
         short_line: [
           [pickupLat, pickupLng],
@@ -477,13 +477,18 @@ const createRideRequest = async (passengerUserId, payload) => {
       }
     );
 
-    emitSocketEventSafe('admin:live-map', 'ride:request:created', formatted);
-    for (const drv of nearbyDrivers) {
-      emitSocketEventSafe(`user:${drv.driver_id}`, 'ride:request:new', formatted);
-    }
-
-    return formatted;
+    return { request: formatted, nearbyDrivers };
   });
+
+  const io = getIo();
+  if (io) {
+    io.to('admin:live-map').emit('ride:request:created', request);
+    io.to('admin:live-map').emit('ride:request:new', request);
+    if (nearbyDrivers.length) {
+      io.to(nearbyDrivers.map(driver => `user:${driver.driver_id}`)).emit('ride:request:new', request);
+    }
+  }
+  return request;
 };
 
 /**
@@ -532,8 +537,8 @@ const getMyActiveRideRequest = async (passengerUserId) => {
 /**
  * 3. إلغاء طلب رحلة معلّق (pending) من قِبل الراكب المالك للطلب
  */
-const cancelRideRequest = async (passengerUserId, requestId, payload) => {
-  return db.withTransaction(async (client) => {
+const cancelRideRequest = async (passengerUserId, requestId, payload = {}) => {
+  const cancelled = await db.withTransaction(async (client) => {
     const reqRes = await client.query(
       `SELECT rq.*, vc.category_code, vc.category_name
        FROM ride_requests rq
@@ -576,10 +581,15 @@ const cancelRideRequest = async (passengerUserId, requestId, payload) => {
         category_name: reqRow.category_name
       },
       {
-        cancellation_reason: payload.cancellation_reason.trim()
+        cancellation_reason: payload.cancellation_reason?.trim() ?? null
       }
     );
   });
+  getIo()?.to('drivers:online').to('admin:live-map').emit('ride:request:cancelled', {
+    request_id: cancelled.request_id,
+    passenger_id: cancelled.passenger_id
+  });
+  return cancelled;
 };
 
 /**
@@ -615,6 +625,9 @@ const listAvailableRideRequestsForDriver = async (driverUserId, query = {}) => {
   if (driver.approval_status !== 'approved') {
     throw new AppError('حساب السائق غير معتمد لاستقبال الطلبات', 422, 'DRIVER_NOT_APPROVED');
   }
+  if (driver.availability_status !== 'online') {
+    throw new AppError('يجب أن تكون حالتك متاحاً لاستقبال الطلبات', 422, 'DRIVER_NOT_ONLINE');
+  }
 
   const vehiclesRes = await db.query(
     `SELECT vehicle_id, category_id
@@ -643,8 +656,9 @@ const listAvailableRideRequestsForDriver = async (driverUserId, query = {}) => {
      WHERE rq.request_status = 'pending'
        AND rq.expires_at > now()
        AND rq.category_id = ANY($1::bigint[])
+       AND rq.passenger_id <> $2
      ORDER BY rq.requested_at DESC`,
-    [categoryIds]
+    [categoryIds, driverUserId]
   );
 
   const hasDriverCoords =
@@ -690,9 +704,9 @@ const listAvailableRideRequestsForDriver = async (driverUserId, query = {}) => {
  *    (تتولى مشغلات trg_fn_rides_before_insert و trg_fn_rides_after_insert القفل والتحقق وتحديث الحالات)
  */
 const acceptRideRequest = async (driverUserId, requestId, payload = {}) => {
-  return db.withTransaction(async (client) => {
+  const ride = await db.withTransaction(async (client) => {
     const reqRes = await client.query(
-      'SELECT * FROM ride_requests WHERE request_id = $1',
+      'SELECT * FROM ride_requests WHERE request_id = $1 FOR UPDATE',
       [requestId]
     );
     if (reqRes.rows.length === 0) {
@@ -725,22 +739,10 @@ const acceptRideRequest = async (driverUserId, requestId, payload = {}) => {
         [driverUserId, reqRow.category_id]
       );
 
-      if (matchingVehRes.rows.length > 0) {
-        targetVehicleId = Number(matchingVehRes.rows[0].vehicle_id);
-      } else {
-        const anyVehRes = await client.query(
-          'SELECT vehicle_id FROM vehicles WHERE driver_id = $1 ORDER BY vehicle_id ASC LIMIT 1',
-          [driverUserId]
-        );
-        if (anyVehRes.rows.length === 0) {
-          throw new AppError(
-            'لا تملك أي مركبة مسجلة لقبول الرحلة',
-            422,
-            'NO_ACTIVE_VEHICLE_FOR_CATEGORY'
-          );
-        }
-        targetVehicleId = Number(anyVehRes.rows[0].vehicle_id);
+      if (matchingVehRes.rows.length === 0) {
+        throw new AppError('لا توجد مركبة مفعّلة من الفئة المطلوبة', 422, 'BUSINESS_RULE_VIOLATION');
       }
+      targetVehicleId = Number(matchingVehRes.rows[0].vehicle_id);
     }
 
     const insertRes = await client.query(
@@ -750,15 +752,17 @@ const acceptRideRequest = async (driverUserId, requestId, payload = {}) => {
       [requestId, reqRow.passenger_id, driverUserId, targetVehicleId]
     );
 
-    const newRideId = Number(insertRes.rows[0].ride_id);
-    const hydratedRide = await getHydratedRideWithExecutor(client, newRideId);
-
-    emitSocketEventSafe(`ride:${newRideId}`, 'ride:status:updated', hydratedRide);
-    emitSocketEventSafe(`user:${reqRow.passenger_id}`, 'ride:accepted', hydratedRide);
-    emitSocketEventSafe('admin:live-map', 'ride:status:updated', hydratedRide);
-
-    return hydratedRide;
+    return getHydratedRideWithExecutor(client, insertRes.rows[0].ride_id);
   });
+  const io = getIo();
+  io?.to(`user:${ride.passenger_id}`).to(`ride:${ride.ride_id}`).emit('ride:accepted', ride);
+  io?.to('drivers:online').emit('ride:request:taken', {
+    request_id: ride.request_id,
+    ride_id: ride.ride_id,
+    driver_id: ride.driver_id
+  });
+  emitRideStatus(ride);
+  return ride;
 };
 
 /**
@@ -767,10 +771,10 @@ const acceptRideRequest = async (driverUserId, requestId, payload = {}) => {
  */
 const updateRideStatus = async (actorUser, rideId, payload = {}) => {
   const targetStatus = (
-    payload.status !== undefined ? payload.status : payload.ride_status
+    payload.ride_status ?? payload.status
   ).trim();
 
-  return db.withTransaction(async (client) => {
+  const updatedRide = await db.withTransaction(async (client) => {
     const rideRes = await client.query(
       `SELECT r.*, rq.estimated_distance_km, rq.estimated_duration_minutes
        FROM rides r
@@ -854,15 +858,10 @@ const updateRideStatus = async (actorUser, rideId, payload = {}) => {
       }
     }
 
-    const hydratedRide = await getHydratedRideWithExecutor(client, rideId);
-
-    emitSocketEventSafe(`ride:${rideId}`, 'ride:status:updated', hydratedRide);
-    emitSocketEventSafe(`user:${ride.passenger_id}`, 'ride:status:updated', hydratedRide);
-    emitSocketEventSafe(`user:${ride.driver_id}`, 'ride:status:updated', hydratedRide);
-    emitSocketEventSafe('admin:live-map', 'ride:status:updated', hydratedRide);
-
-    return hydratedRide;
+    return getHydratedRideWithExecutor(client, rideId);
   });
+  emitRideStatus(updatedRide);
+  return updatedRide;
 };
 
 /**
@@ -1000,8 +999,16 @@ const listAdminRides = async (query = {}) => {
 /**
  * 10. إلغاء إداري لرحلة نشطة + توثيق في سجل التدقيق الإداري (admin_audit_logs)
  */
+const emitRideStatus = (ride) => {
+  getIo()?.to(`ride:${ride.ride_id}`)
+    .to(`user:${ride.passenger_id}`)
+    .to(`user:${ride.driver_id}`)
+    .to('admin:live-map').emit('ride:status:updated', ride);
+};
+
 const adminForceCancelRide = async (adminId, rideId, { cancellation_reason }, req) => {
-  return db.withTransaction(async (client) => {
+  const updatedRide = await db.withTransaction(async (client) => {
+    await client.query('SELECT ride_id FROM rides WHERE ride_id = $1 FOR UPDATE', [rideId]);
     const oldHydrated = await getHydratedRideWithExecutor(client, rideId);
     if (!oldHydrated) {
       throw new AppError('الرحلة غير موجودة', 404, 'RIDE_NOT_FOUND');
@@ -1040,11 +1047,10 @@ const adminForceCancelRide = async (adminId, rideId, { cancellation_reason }, re
       client
     );
 
-    emitSocketEventSafe(`ride:${rideId}`, 'ride:status:updated', newHydrated);
-    emitSocketEventSafe('admin:live-map', 'ride:status:updated', newHydrated);
-
     return newHydrated;
   });
+  emitRideStatus(updatedRide);
+  return updatedRide;
 };
 
 module.exports = {

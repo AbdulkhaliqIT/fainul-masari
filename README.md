@@ -83,7 +83,8 @@ foreach ($file in @(
   'database/schema.sql',
   'database/migrations/20261122_admin_operations.sql',
   'database/migrations/20261125_pricing_integrity.sql',
-  'database/migrations/20261202_driver_document_attachments.sql'
+  'database/migrations/20261202_driver_document_attachments.sql',
+  'database/migrations/20261213_emergency_contact_ownership.sql'
 )) {
   psql -X -h $env:DB_HOST -p $env:DB_PORT -U $env:DB_USER -d $env:DB_NAME -v ON_ERROR_STOP=1 -f $file
   if ($LASTEXITCODE) { throw "تعذّر تطبيق $file" }
@@ -111,6 +112,12 @@ npm.cmd --prefix backend start
 ```
 
 طبّق الترحيل الأخير وحده على القاعدة الموجودة. ينشئ جدول المرفقات الداخلية ويترك بيانات السائقين والوثائق السابقة وقراراتها كما هي. خصّص قاعدة فارغة وفق مسار التثبيت الجديد لتشغيل مجموعة اختبارات الخادم.
+
+## تشغيل تطبيقَي Flutter مع خادم التطوير
+
+مرّر عنوان الخادم نفسه إلى كلا التطبيقين عبر `--dart-define=MASARI_API_ORIGIN=http://10.0.2.2:5000` لمحاكي Android، أو استخدم عنوان الجهاز الذي يشغّل الخادم مع هاتف فعلي. يعمل بناء الويب على أصل الصفحة افتراضيًا. عند تقديم البناء من أصل مستقل، مرّر عنوان API إلى Flutter وأضف أصل كل تطبيق ويب إلى `CORS_ORIGIN` في الخادم. يستخدم التطبيق القيمة نفسها لطلبات REST واتصال Socket.IO.
+
+طبّق `database/migrations/20261213_emergency_contact_ownership.sql` مرة واحدة على قواعد الخطوة الثامنة قبل تشغيل الخادم المحدث. يحفظ الترحيل أرقام الدليل التأسيسي ويُبقي سجلات جهات الاتصال القديمة مجهولة المالك محفوظة للمراجعة الإدارية.
 
 ### تجربة مرفق وثيقة سائق
 

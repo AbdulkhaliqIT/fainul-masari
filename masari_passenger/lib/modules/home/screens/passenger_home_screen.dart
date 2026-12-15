@@ -402,10 +402,17 @@ class PassengerHomeScreen extends StatelessWidget {
                       ),
                     ],
                   ),
+                )
+              else if (rideCtrl.isEstimating.value)
+                const Text('جارٍ حساب الأجرة…')
+              else if (rideCtrl.fareEstimateFailed.value)
+                TextButton(
+                  onPressed: rideCtrl.estimateFare,
+                  child: const Text('تعذّر حساب الأجرة، إعادة المحاولة'),
                 ),
 
               FilledButton.icon(
-                onPressed: rideCtrl.isRequestingRide.value
+                onPressed: rideCtrl.isRequestingRide.value || rideCtrl.isEstimating.value
                     ? null
                     : rideCtrl.confirmAndRequestRide,
                 style: FilledButton.styleFrom(

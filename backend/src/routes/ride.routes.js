@@ -8,6 +8,7 @@ const {
   validateCreateRideRequest,
   validateAcceptRideRequest,
   validateCancelRideRequest,
+  validateCancelPendingRequest,
   validateUpdateRideStatus,
   validateListRidesQuery
 } = require('../validators/ride.validator');
@@ -42,7 +43,7 @@ rideOperationsRouter.patch(
   '/ride-requests/:id/cancel',
   authenticate,
   requirePermission(PERMISSIONS.PASSENGER_RIDES_CANCEL),
-  validate(validateCancelRideRequest),
+  validate(validateCancelPendingRequest),
   rideController.cancelRideRequest
 );
 

@@ -1,15 +1,27 @@
+import 'package:flutter/foundation.dart';
+
 /// ثوابت روابط ومسارات الخادم الخلفي لتطبيق عميل مساري (الراكب)
 class ApiEndpoints {
   ApiEndpoints._();
 
-  static const String _host = '192.168.43.33';
-  static const int _port = 5001;
+  static const String _configuredOrigin = String.fromEnvironment(
+    'MASARI_API_ORIGIN',
+  );
 
-  /// العنوان الأساسي للـ REST API (مطابق لتطبيق السائق)
-  static const String baseUrl = 'http://$_host:$_port/api/v1';
+  static final String baseUrl = '$socketUrl/api/v1';
+  static final String socketUrl = _resolveOrigin();
 
-  /// عنوان خادم Socket.IO للتتبع اللحظي
-  static const String socketUrl = 'http://$_host:$_port';
+  static String _resolveOrigin() {
+    if (_configuredOrigin.isNotEmpty) {
+      return Uri.parse(_configuredOrigin).origin;
+    }
+    if (kIsWeb) return Uri.base.origin;
+
+    final host = defaultTargetPlatform == TargetPlatform.android
+        ? '10.0.2.2'
+        : 'localhost';
+    return 'http://$host:5000';
+  }
 
   // مسارات المصادقة (users, roles, user_roles, passengers)
   static const String login = '/auth/login';

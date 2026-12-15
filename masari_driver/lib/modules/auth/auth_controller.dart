@@ -10,6 +10,7 @@ import '../../core/network/dio_client.dart';
 import '../../core/network/socket_service.dart';
 import '../../models/driver_user_model.dart';
 import '../home/screens/driver_home_screen.dart';
+import '../rides/ride_controller.dart';
 import 'screens/login_screen.dart';
 import 'screens/pending_approval_screen.dart';
 
@@ -64,7 +65,6 @@ class AuthController extends GetxController {
     if (cachedUser != null && tokenStillExists != null && tokenStillExists.isNotEmpty) {
       _routeByApprovalStatus(cachedUser);
     } else {
-      SocketService().disconnect();
       await _clearLocalSession();
       Get.offAll(() => const LoginScreen());
     }
@@ -226,7 +226,6 @@ class AuthController extends GetxController {
         // نكمل مسح الجلسة محلياً حتى لو تعذر الوصول للسيرفر
       }
 
-      SocketService().disconnect();
       await _clearLocalSession();
       Get.offAll(() => const LoginScreen());
     } finally {
@@ -341,6 +340,10 @@ class AuthController extends GetxController {
     await prefs.remove(StorageKeys.refreshToken);
     await prefs.remove(StorageKeys.userData);
     currentUser.value = null;
+    SocketService().disconnect();
+    if (Get.isRegistered<RideController>()) {
+      Get.delete<RideController>(force: true);
+    }
   }
 
   String _approvalStatusArabic(String status) {

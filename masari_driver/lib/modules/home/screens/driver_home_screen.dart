@@ -56,7 +56,7 @@ class DriverHomeScreen extends StatelessWidget {
             onPressed: () {
               authController.refreshDriverStatus(showFeedback: false);
               if (homeController.isOnline) {
-                rideController.fetchAvailableRequests(silent: true);
+                rideController.fetchAvailableRequests();
               }
             },
             icon: const Icon(Icons.refresh_rounded),
@@ -71,6 +71,7 @@ class DriverHomeScreen extends StatelessWidget {
           final isOnline = availability == 'online';
           final isOnTrip = availability == 'on_trip';
           final activeRide = rideController.activeRide.value;
+          final recovery = rideController.rideRecoveryState.value;
 
           final statusText = isOnline
               ? 'متصل — جاهز لاستقبال الرحلات'
@@ -81,6 +82,23 @@ class DriverHomeScreen extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              if (recovery == RideRecoveryState.checking)
+                const ListTile(
+                  leading: SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  title: Text('جارٍ التحقق من الرحلة النشطة'),
+                )
+              else if (recovery == RideRecoveryState.failed)
+                ListTile(
+                  title: const Text('تعذّر التحقق من الرحلة النشطة'),
+                  trailing: TextButton(
+                    onPressed: rideController.recoverActiveRide,
+                    child: const Text('إعادة المحاولة'),
+                  ),
+                ),
+
               // شريط العودة السريعة للرحلة النشطة إن وجدت
               if (activeRide != null && activeRide.isActive) ...[
                 Material(
@@ -297,7 +315,7 @@ class DriverHomeScreen extends StatelessWidget {
               const SizedBox(height: 16),
 
               // 2. قائمة الطلبات الواردة الفورية عندما يكون السائق Online
-              if (isOnline) ...[
+              if (isOnline && recovery == RideRecoveryState.ready) ...[
                 _IncomingRequestsSection(rideController: rideController),
                 const SizedBox(height: 16),
               ],
@@ -747,7 +765,8 @@ class _IncomingRequestsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return Obx(() {
       final requests = rideController.availableRequests;
-      final socketConnected = rideController.isSocketConnected.value;
+      final loadState = rideController.requestsLoadState.value;
+      final acceptingId = rideController.acceptingRequestId.value;
 
       return Container(
         padding: const EdgeInsets.all(16),
@@ -777,25 +796,6 @@ class _IncomingRequestsSection extends StatelessWidget {
                     ),
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: socketConnected
-                        ? const Color(0xFFD1FAE5)
-                        : const Color(0xFFFEF3C7),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    socketConnected ? 'بث حي متصل' : 'جارٍ الاتصال...',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: socketConnected
-                          ? const Color(0xFF047857)
-                          : const Color(0xFFB45309),
-                    ),
-                  ),
-                ),
                 IconButton(
                   tooltip: 'تحديث الطلبات',
                   onPressed: rideController.isLoadingRequests.value
@@ -806,16 +806,24 @@ class _IncomingRequestsSection extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            if (rideController.isLoadingRequests.value && requests.isEmpty)
+            if (loadState == RideRequestsLoadState.loading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 18),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (requests.isEmpty)
+            else if (loadState == RideRequestsLoadState.failed) ...[
+              const Text('تعذّر تحميل الطلبات', textAlign: TextAlign.center),
+              Center(
+                child: TextButton(
+                  onPressed: () => rideController.fetchAvailableRequests(),
+                  child: const Text('إعادة المحاولة'),
+                ),
+              ),
+            ] else if (requests.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 14),
                 child: Text(
-                  'لا توجد طلبات رحلات متاحة حالياً. ستظهر الطلبات الجديدة هنا تلقائياً فور إرسالها.',
+                  'لا توجد طلبات متاحة',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 13,
@@ -830,9 +838,10 @@ class _IncomingRequestsSection extends StatelessWidget {
                   padding: const EdgeInsets.only(top: 10),
                   child: _RideRequestCard(
                     request: req,
-                    isAccepting:
-                        rideController.acceptingRequestId.value == req.requestId,
-                    onAccept: () => rideController.acceptRequest(req),
+                    isAccepting: acceptingId == req.requestId,
+                    onAccept: acceptingId == null
+                        ? () => rideController.acceptRequest(req)
+                        : null,
                   ),
                 ),
               ),
@@ -846,7 +855,7 @@ class _IncomingRequestsSection extends StatelessWidget {
 class _RideRequestCard extends StatelessWidget {
   final RideRequestModel request;
   final bool isAccepting;
-  final VoidCallback onAccept;
+  final VoidCallback? onAccept;
 
   const _RideRequestCard({
     required this.request,
@@ -872,13 +881,19 @@ class _RideRequestCard extends StatelessWidget {
                   color: Color(0xFF0F766E), size: 22),
               const SizedBox(width: 6),
               Expanded(
-                child: Text(
-                  request.passengerName,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF0F172A),
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      request.passengerName,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                    Text('طلب #${request.requestId}'),
+                  ],
                 ),
               ),
               Container(
@@ -935,7 +950,7 @@ class _RideRequestCard extends StatelessWidget {
               ),
               const Spacer(),
               FilledButton(
-                onPressed: isAccepting ? null : onAccept,
+                onPressed: onAccept,
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF059669),
                   padding: const EdgeInsets.symmetric(

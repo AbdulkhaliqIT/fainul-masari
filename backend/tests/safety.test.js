@@ -1,8 +1,11 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const http = require('node:http');
+const { io } = require('socket.io-client');
 const app = require('../src/app');
 const db = require('../src/config/db');
+const { initSocketServer, closeSocketServer } = require('../src/sockets');
 
 describe('Batch 7: Quality, Safety & Emergency System (ratings, complaints, lost_items, sos_alerts, emergency_contacts) Integration Tests', () => {
   let server;
@@ -39,6 +42,7 @@ describe('Batch 7: Quality, Safety & Emergency System (ratings, complaints, lost
 
   before(async () => {
     server = http.createServer(app);
+    initSocketServer(server);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address();
     baseUrl = `http://127.0.0.1:${port}`;
@@ -58,6 +62,7 @@ describe('Batch 7: Quality, Safety & Emergency System (ratings, complaints, lost
   });
 
   after(async () => {
+    await closeSocketServer();
     try {
       // حذف التقييمات الاختبارية خارج وضع replica ليشتغل مشغل trg_ratings_refresh_driver ويعيد حساب معدل السائق تلقائياً
       if (createdRatingIds.length > 0) {
@@ -92,6 +97,10 @@ describe('Batch 7: Quality, Safety & Emergency System (ratings, complaints, lost
         }
 
         if (createdSosIds.length > 0) {
+          await client.query(
+            "DELETE FROM notifications WHERE data->>'sos_id' = ANY($1::text[])",
+            [createdSosIds.map(String)]
+          );
           await client.query(
             'DELETE FROM admin_audit_logs WHERE target_table = $1 AND target_id = ANY($2::bigint[])',
             ['sos_alerts', createdSosIds]
@@ -420,6 +429,71 @@ describe('Batch 7: Quality, Safety & Emergency System (ratings, complaints, lost
       const logs = await db.query('SELECT count(*)::int AS n FROM admin_audit_logs WHERE target_table=$1 AND target_id=$2', [table,target]);
       assert.equal(logs.rows[0].n,n);
     }
+  });
+
+  it('جهة اتصال الطوارئ شخصية ومحفوظة في PostgreSQL ولا يستطيع طرف آخر تعديلها', async () => {
+    const path = '/api/v1/emergency-contacts';
+    const created = await apiRequest('POST', path, {
+      token: saraToken,
+      body: { contact_name: 'جهة اتصال اختبارية', phone: '773000001', relationship: 'قريب', is_primary: true }
+    });
+    assert.equal(created.status, 201);
+    const id = created.body.data.contact_id;
+    createdContactIds.push(id);
+    const ownerList = await apiRequest('GET', path, { token: saraToken });
+    const otherList = await apiRequest('GET', path, { token: khaledToken });
+    assert.ok(ownerList.body.data.some(contact => contact.contact_id === id));
+    assert.ok(otherList.body.data.every(contact => contact.contact_id !== id));
+    assert.equal((await apiRequest('GET', path)).status, 401);
+    assert.equal((await apiRequest('PATCH', `${path}/${id}`, {
+      token: khaledToken, body: { phone: '773000002' }
+    })).status, 404);
+    assert.equal((await apiRequest('DELETE', `${path}/${id}`, { token: khaledToken })).status, 404);
+    const { rows: [row] } = await db.query(
+      'SELECT owner_user_id::int, relationship, is_primary FROM emergency_contacts WHERE contact_id = $1', [id]
+    );
+    assert.deepEqual(row, { owner_user_id: 5, relationship: 'قريب', is_primary: true });
+  });
+
+  it('يبث SOS المحفوظ للمبلغ والمدير المخوّل ويرسل حالة المعالجة للمبلغ', async (t) => {
+    const connect = async (token) => {
+      const socket = io(baseUrl, { transports: ['websocket'], auth: { token }, reconnection: false });
+      t.after(() => socket.disconnect());
+      await once(socket, 'connect', { signal: AbortSignal.timeout(3000) });
+      return socket;
+    };
+    const [admin, reporter, outsider] = await Promise.all([adminToken, khaledToken, saraToken].map(connect));
+    const unsolicited = [];
+    outsider.on('sos:alert:new', alert => unsolicited.push(alert.sos_id));
+    outsider.on('sos:alert:updated', alert => unsolicited.push(alert.sos_id));
+    const signal = AbortSignal.timeout(5000);
+    const broadcast = Promise.all([admin, reporter].map(socket => once(socket, 'sos:alert:new', { signal })));
+    const created = await apiRequest('POST', '/api/v1/sos', {
+      token: khaledToken, body: { ride_id: 2, latitude: 13.975, longitude: 44.18 }
+    });
+    assert.equal(created.status, 201);
+    const id = created.body.data.sos_id;
+    createdSosIds.push(id);
+    for (const [event] of await broadcast) {
+      assert.equal(event.sos_id, id);
+      assert.equal(event.ride_id, 2);
+      assert.equal(event.emergency_contacts, undefined);
+    }
+    const update = Promise.all([admin, reporter].map(socket => once(socket, 'sos:alert:updated', { signal })));
+    const processed = await apiRequest('PATCH', `/api/v1/admin/sos/${id}`, {
+      token: adminToken, body: { status: 'resolved', response_notes: 'إغلاق حالة اختبارية' }
+    });
+    assert.equal(processed.status, 200);
+    for (const [event] of await update) {
+      assert.equal(event.sos_id, id);
+      assert.equal(event.status, 'resolved');
+    }
+    const { rows: [stored] } = await db.query('SELECT status, handled_by FROM sos_alerts WHERE sos_id = $1', [id]);
+    assert.equal(stored.status, 'resolved');
+    assert.ok(stored.handled_by);
+    const messages = await apiRequest('GET', '/api/v1/notifications', { token: khaledToken });
+    assert.ok(messages.body.data.items.some(message => message.title === `تحديث نداء الاستغاثة #${id}`));
+    assert.deepEqual(unsolicited, []);
   });
 
   it('3. SOS Alerts & Emergency Contacts: should manage emergency contacts with primary toggling, enforce active ride constraint on SOS, and log admin response', async () => {

@@ -66,6 +66,8 @@ class RideRequestModel {
 
 /// نموذج الرحلة النشطة / المكتملة (GET /rides/active و POST /accept و PATCH /status)
 class ActiveRideModel {
+  static const activeStatuses = ['accepted', 'arriving', 'in_progress'];
+
   final int rideId;
   final int requestId;
   final int passengerId;
@@ -120,10 +122,7 @@ class ActiveRideModel {
     this.cancellationReason,
   });
 
-  bool get isActive =>
-      rideStatus == 'accepted' ||
-      rideStatus == 'arriving' ||
-      rideStatus == 'in_progress';
+  bool get isActive => activeStatuses.contains(rideStatus);
 
   factory ActiveRideModel.fromJson(Map<String, dynamic> json) {
     return ActiveRideModel(
@@ -152,8 +151,9 @@ class ActiveRideModel {
       actualDurationMinutes: json['actual_duration_minutes'] != null
           ? _toInt(json['actual_duration_minutes'])
           : null,
-      finalFare:
-          json['final_fare'] != null ? _toDouble(json['final_fare']) : null,
+      finalFare: json['final_fare'] != null
+          ? _toDouble(json['final_fare'])
+          : null,
       paymentMethod: (json['payment_method'] ?? 'cash').toString(),
       cancelledBy: json['cancelled_by']?.toString(),
       cancellationReason: json['cancellation_reason']?.toString(),

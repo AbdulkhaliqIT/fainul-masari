@@ -1,6 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Button} from './shared';
 
+const tileUrl = process.env.MASARI_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const attribution = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+
 // Leaflet owns only the map canvas; React owns selection, forms, readings and error states.
 export function GeoMap({points = [], line = [], onSelect, onPick, selectedKey, id = 'live-map', height = 460}) {
   const host = useRef(null), map = useRef(null), layers = useRef(new Map()), route = useRef(null);
@@ -12,8 +15,11 @@ export function GeoMap({points = [], line = [], onSelect, onPick, selectedKey, i
     if (!window.L) return;
     const instance = L.map(host.current).setView([13.9667,44.1833],13);
     map.current = instance;
-    tiles.current = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'})
-      .on('tileerror',() => setTileError(true)).addTo(instance);
+    tiles.current = L.tileLayer(tileUrl,{maxZoom:19,attribution})
+      .on('tileerror',() => setTileError(true))
+      .on('load',() => {
+        if (host.current?.querySelector('.leaflet-tile-loaded')) setTileError(false);
+      }).addTo(instance);
     instance.on('click',e => handlers.current.onPick?.(e.latlng));
     route.current = L.polyline([], {color:'#38bdf8',weight:4,dashArray:'8 6'}).addTo(instance);
     const observer = new ResizeObserver(() => instance.invalidateSize());

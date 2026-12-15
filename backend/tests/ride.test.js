@@ -145,6 +145,34 @@ describe('Batch 6: Ride Requests, Rides Lifecycle & PostgreSQL State Machine Tri
     }
   });
 
+  it('يقبل عقد تطبيق الراكب بالإحداثيات ويحافظ على إلغاء الطلب بلا جسم', async () => {
+    const payload = {
+      category_code: 'economy',
+      pickup_address: 'جامعة إب',
+      pickup_latitude: 13.965,
+      pickup_longitude: 44.181,
+      dropoff_address: 'جولة العدين',
+      dropoff_latitude: 13.978,
+      dropoff_longitude: 44.157
+    };
+    const estimates = await apiRequest('POST', '/api/v1/pricing/estimate', { token: saraToken, body: payload });
+    assert.equal(estimates.status, 200);
+    const created = await apiRequest('POST', '/api/v1/rides', { token: saraToken, body: payload });
+    assert.equal(created.status, 201);
+    const id = created.body.data.request_id;
+    createdRequestIds.push(id);
+    assert.equal(created.body.data.pickup_address, payload.pickup_address);
+    assert.equal(created.body.data.estimated_fare, estimates.body.data.estimates[0].estimated_fare);
+    const mobile = await apiRequest('GET', '/api/v1/ride-requests/available', { token: driver1Token });
+    const legacy = await apiRequest('GET', '/api/v1/driver/ride-requests/available', { token: driver1Token });
+    assert.equal(mobile.status, 200);
+    assert.deepEqual(mobile.body.data, legacy.body.data);
+    assert.ok(mobile.body.data.some(request => request.request_id === id));
+    const cancel = await apiRequest('PATCH', `/api/v1/ride-requests/${id}/cancel`, { token: saraToken });
+    assert.equal(cancel.status, 200);
+    assert.equal(cancel.body.data.request_status, 'cancelled');
+  });
+
   it('1. Ride Request Lifecycle & Auto-Expiry: should create request, block duplicate pending/active requests, auto-expire stale requests, and enforce cancellation ownership', async () => {
     // 1) منع الراكب خالد (المرتبط برحلة جارية #2) من إنشاء طلب جديد (409 ACTIVE_RIDE_EXISTS)
     const khaledReq = await apiRequest('POST', '/api/v1/ride-requests', {

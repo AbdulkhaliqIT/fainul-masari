@@ -6,7 +6,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../../../models/passenger_ride_models.dart';
 
-enum _MapTileStyle { googleHybridAr, googleStreetsAr }
+enum _MapTileStyle { satellite, streets }
 
 enum _MapThemeMode { auto, night, day }
 
@@ -57,7 +57,21 @@ class IbbInteractiveMap extends StatefulWidget {
 class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
   final MapController _mapController = MapController();
 
-  _MapTileStyle _tileStyle = _MapTileStyle.googleHybridAr;
+  static const _streetTileUrl = String.fromEnvironment(
+    'MASARI_TILE_URL',
+    defaultValue: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  );
+  static const _satelliteTileUrl = String.fromEnvironment('MASARI_SATELLITE_TILE_URL');
+  static const _satelliteAttribution = String.fromEnvironment('MASARI_SATELLITE_ATTRIBUTION');
+  static const _hasSatellite = _satelliteTileUrl != '' && _satelliteAttribution != '';
+  _MapTileStyle _tileStyle = _MapTileStyle.streets;
+  bool _tileError = false;
+  int _tileRevision = 0;
+
+  void _retryTiles() => setState(() {
+    _tileError = false;
+    _tileRevision++;
+  });
   _MapThemeMode _themeMode = _MapThemeMode.auto;
   double _currentZoom = 15.8;
   bool _mapReady = false;
@@ -83,9 +97,8 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
     0, 0, 0, 1, 0,
   ]);
 
-  String get _tileUrl => _tileStyle == _MapTileStyle.googleHybridAr
-      ? 'https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}'
-      : 'https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}';
+  bool get _isSatellite => _tileStyle == _MapTileStyle.satellite;
+  String get _tileUrl => _isSatellite ? _satelliteTileUrl : _streetTileUrl;
 
   void _zoomBy(double delta) {
     final nextZoom = (_currentZoom + delta).clamp(10.0, 21.0);
@@ -110,6 +123,7 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
 
   @override
   Widget build(BuildContext context) {
+    final tileRevision = _tileRevision;
     final center = LatLng(widget.centerLatitude, widget.centerLongitude);
     final pickup =
         (widget.pickupLatitude != null && widget.pickupLongitude != null)
@@ -253,24 +267,36 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                 ),
                 children: [
                   TileLayer(
-                    key: ValueKey('$_tileStyle-$_isNightActive'),
+                    key: ValueKey('$_tileStyle-$_isNightActive-$tileRevision'),
                     urlTemplate: _tileUrl,
                     userAgentPackageName: 'com.masari.passenger',
-                    maxNativeZoom: 21,
+                    maxNativeZoom: _isSatellite ? 21 : 19,
                     maxZoom: 21.0,
                     tileDimension: 256,
                     tileBuilder: _isNightActive
                         ? (context, tileWidget, tile) => ColorFiltered(
                               colorFilter:
-                                  _tileStyle == _MapTileStyle.googleHybridAr
+                                  _tileStyle == _MapTileStyle.satellite
                                       ? _satelliteNightFilter
                                       : _streetsNightFilter,
                               child: tileWidget,
                             )
                         : null,
+                    errorTileCallback: (_, _, _) {
+                      if (_tileError) return;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && tileRevision == _tileRevision && !_tileError) {
+                          setState(() => _tileError = true);
+                        }
+                      });
+                    },
                   ),
                   if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
                   MarkerLayer(markers: markers),
+                  SimpleAttributionWidget(
+                    alignment: Alignment.bottomLeft,
+                    source: Text(_isSatellite ? _satelliteAttribution : 'OpenStreetMap contributors'),
+                  ),
                 ],
               ),
             ),
@@ -341,13 +367,15 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                   const SizedBox(height: 6),
                   _CtrlBtn(icon: Icons.my_location_rounded, onTap: _recenter),
                   const SizedBox(height: 6),
-                  _CtrlBtn(
+                  if (_hasSatellite) _CtrlBtn(
                     icon: Icons.layers_outlined,
-                    active: _tileStyle == _MapTileStyle.googleHybridAr,
+                    active: _tileStyle == _MapTileStyle.satellite,
                     onTap: () => setState(() {
-                      _tileStyle = _tileStyle == _MapTileStyle.googleHybridAr
-                          ? _MapTileStyle.googleStreetsAr
-                          : _MapTileStyle.googleHybridAr;
+                      _tileStyle = _tileStyle == _MapTileStyle.satellite
+                          ? _MapTileStyle.streets
+                          : _MapTileStyle.satellite;
+      _tileError = false;
+      _tileRevision++;
                     }),
                   ),
                   const SizedBox(height: 6),
@@ -368,6 +396,19 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
               ),
             ),
 
+            if (_tileError)
+              Positioned(
+                left: 54, right: 12, top: 60,
+                child: Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  child: TextButton.icon(
+                    onPressed: _retryTiles,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('تعذّر تحميل الخريطة. إعادة المحاولة'),
+                  ),
+                ),
+              ),
             if (widget.bottomHudText != null &&
                 widget.bottomHudText!.isNotEmpty)
               Positioned(

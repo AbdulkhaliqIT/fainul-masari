@@ -12,8 +12,7 @@ const {
   driverExtrasRouter,
   notificationsRouter,
   complaintsRouter,
-  passengerExtrasRouter,
-  safetyExtrasRouter
+  passengerExtrasRouter
 } = require('./driverExtras.routes');
 const { safetyRouter, adminSafetyRouter } = require('./safety.routes');
 const { systemRouter, adminSystemRouter } = require('./system.routes');
@@ -73,7 +72,6 @@ router.use('/users', userRouter);
 router.use('/drivers', driverRouter);
 router.use('/drivers', driverExtrasRouter);
 router.use('/passengers', passengerExtrasRouter);
-router.use('/', safetyExtrasRouter);
 router.use('/notifications', notificationsRouter);
 router.use('/complaints', complaintsRouter);
 router.use('/ride-requests', rideRequestsRouter);

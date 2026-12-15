@@ -25,7 +25,7 @@ const isPositiveInt = (val) => {
 };
 
 const isFiniteNumber = (val) => {
-  if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+  if (typeof val !== 'number' && (typeof val !== 'string' || !val.trim())) {
     return false;
   }
   return Number.isFinite(Number(val));
@@ -232,6 +232,9 @@ const validateCancelRideRequest = (req) => {
   return errors;
 };
 
+const validateCancelPendingRequest = (req) =>
+  req.body?.cancellation_reason == null ? validateRequestIdParam(req) : validateCancelRideRequest(req);
+
 /**
  * التحقق من تحديث حالة الرحلة الفعلية (PATCH /api/v1/rides/:id/status)
  */
@@ -239,7 +242,7 @@ const validateUpdateRideStatus = (req) => {
   const errors = validateRideIdParam(req);
   const body = req.body || {};
 
-  const targetStatus = body.status !== undefined ? body.status : body.ride_status;
+  const targetStatus = body.ride_status ?? body.status;
 
   if (!isNonEmptyString(targetStatus) || !ALLOWED_RIDE_TRANSITION_STATUSES.has(targetStatus.trim())) {
     errors.push({
@@ -248,6 +251,10 @@ const validateUpdateRideStatus = (req) => {
         'حالة الرحلة الجديدة (status) مطلوبة ويجب أن تكون إحدى القيم: arriving, in_progress, completed, cancelled'
     });
     return errors;
+  }
+
+  if (body.status != null && body.ride_status != null && body.status !== body.ride_status) {
+    errors.push({ field: 'ride_status', message: 'يجب أن تتطابق قيمتا status و ride_status' });
   }
 
   const normalizedStatus = targetStatus.trim();
@@ -359,6 +366,7 @@ module.exports = {
   validateCreateRideRequest,
   validateAcceptRideRequest,
   validateCancelRideRequest,
+  validateCancelPendingRequest,
   validateUpdateRideStatus,
   validateListRidesQuery
 };

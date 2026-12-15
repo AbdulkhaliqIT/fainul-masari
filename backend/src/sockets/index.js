@@ -2,6 +2,7 @@ const { Server } = require('socket.io');
 const db = require('../config/db');
 const env = require('../config/env');
 const { verifyAccessToken } = require('../utils/jwt');
+const { PERMISSIONS } = require('../constants/permissions');
 const { ACCOUNT_STATUS } = require('../constants/enums');
 const { registerTrackingHandlers } = require('./tracking.socket');
 const { registerRideHandlers } = require('./ride.socket');
@@ -113,6 +114,9 @@ const initSocketServer = (httpServer) => {
   });
 
   io.on('connection', (socket) => {
+    if (socket.user.permissions.includes(PERMISSIONS.SOS_MANAGE)) {
+      socket.join('admin:sos');
+    }
     registerRideHandlers(io, socket);
     registerTrackingHandlers(io, socket);
   });

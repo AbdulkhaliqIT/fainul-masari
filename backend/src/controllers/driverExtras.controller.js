@@ -41,24 +41,6 @@ const listNotifications = asyncHandler(async (req, res) => {
   });
 });
 
-const markNotificationRead = asyncHandler(async (req, res) => {
-  const data = await driverExtrasService.markNotificationRead(req.user.userId, req.params.id);
-  return sendSuccess(res, {
-    statusCode: 200,
-    message: 'تم تحديث حالة الإشعار إلى مقروء',
-    data
-  });
-});
-
-const markAllNotificationsRead = asyncHandler(async (req, res) => {
-  const data = await driverExtrasService.markAllNotificationsRead(req.user.userId);
-  return sendSuccess(res, {
-    statusCode: 200,
-    message: 'تم تحديد جميع الإشعارات كمقروءة',
-    data
-  });
-});
-
 const listComplaints = asyncHandler(async (req, res) => {
   const items = await driverExtrasService.listUserComplaints(req.user.userId);
   return sendSuccess(res, {
@@ -68,34 +50,12 @@ const listComplaints = asyncHandler(async (req, res) => {
   });
 });
 
-const createComplaint = asyncHandler(async (req, res) => {
-  const item = await driverExtrasService.createComplaint(req.user.userId, req.body || {});
-  return sendSuccess(res, {
-    statusCode: 201,
-    message: 'تم إرسال البلاغ لفريق الدعم الفني بنجاح',
-    data: item
-  });
-});
-
 const listOnlineDriversLocations = asyncHandler(async (req, res) => {
   const items = await driverExtrasService.listOnlineDriversLocations(req.user.userId);
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم جلب مواقع السائقين المتصلين بنجاح',
     data: items
-  });
-});
-
-const createRideRating = asyncHandler(async (req, res) => {
-  const item = await driverExtrasService.createRideRating(
-    req.user.userId,
-    req.params.id,
-    req.body || {}
-  );
-  return sendSuccess(res, {
-    statusCode: 201,
-    message: 'شكراً لك! تم إرسال تقييمك بنجاح',
-    data: item
   });
 });
 
@@ -129,58 +89,14 @@ const getPassengerRatings = asyncHandler(async (req, res) => {
   });
 });
 
-const listEmergencyContacts = asyncHandler(async (req, res) => {
-  const data = await driverExtrasService.listEmergencyContacts();
-  return sendSuccess(res, {
-    statusCode: 200,
-    message: 'تم جلب أرقام الطوارئ بنجاح',
-    data
-  });
-});
-
-const listLostItems = asyncHandler(async (req, res) => {
-  const data = await driverExtrasService.listLostItems(req.user.userId);
-  return sendSuccess(res, {
-    statusCode: 200,
-    message: 'تم جلب بلاغات المفقودات بنجاح',
-    data
-  });
-});
-
-const createLostItem = asyncHandler(async (req, res) => {
-  const data = await driverExtrasService.createLostItem(req.user.userId, req.body || {});
-  return sendSuccess(res, {
-    statusCode: 201,
-    message: 'تم تسجيل بلاغ المفقود بنجاح',
-    data
-  });
-});
-
-const createSosAlert = asyncHandler(async (req, res) => {
-  const data = await driverExtrasService.createSosAlert(req.user.userId, req.body || {});
-  return sendSuccess(res, {
-    statusCode: 201,
-    message: 'تم إرسال نداء الاستغاثة (SOS) بنجاح',
-    data
-  });
-});
-
 module.exports = {
   getMyWallet,
   transferChangeToPassenger,
   getMyRatings,
   listNotifications,
-  markNotificationRead,
-  markAllNotificationsRead,
   listComplaints,
-  createComplaint,
   listOnlineDriversLocations,
-  createRideRating,
   getPassengerWallet,
   redeemPassengerReward,
-  getPassengerRatings,
-  listEmergencyContacts,
-  listLostItems,
-  createLostItem,
-  createSosAlert
+  getPassengerRatings
 };

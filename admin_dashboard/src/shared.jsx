@@ -49,6 +49,15 @@ export function useList(path, initial = {}) {
   return {...resource, rows:Array.isArray(resource.data) ? resource.data : [], query, setQuery};
 }
 
+export function useLiveReload(reload, ...events) {
+  useEffect(() => {
+    for (const event of events) window.addEventListener(event, reload);
+    return () => {
+      for (const event of events) window.removeEventListener(event, reload);
+    };
+  }, [reload, ...events]);
+}
+
 export function Button({children, className = '', primary = false, ...props}) {
   return <button type="button" className={`px-3 py-2 rounded-xl text-sm font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed ${primary ? 'bg-masari-blue text-white hover:bg-blue-800' : 'bg-gray-100 dark:bg-slate-700 hover:bg-gray-200 dark:hover:bg-slate-600'} ${className}`} {...props}>{children}</button>;
 }
@@ -137,7 +146,7 @@ export function UIProvider({children}) {
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 6000); return () => clearTimeout(t); }, [toast]);
   return <UIContext.Provider value={{open, close, notify}}>
     {children}
-    <div id="toast-container" role="status" className="fixed top-4 left-4 z-[100] max-w-sm">{toast && <div className="toast-item toast-success">{toast}</div>}</div>
+      <div id="toast-container" role="status" className="pointer-events-none fixed top-4 left-4 z-[100] max-w-sm">{toast && <div className="toast-item toast-success">{toast}</div>}</div>
     <div id="modal-overlay" className={`${dialog ? 'flex' : 'hidden'} fixed inset-0 z-[90] bg-black/50 backdrop-blur-sm items-center justify-center p-4`}>
       {dialog && <Dialog key={dialog.key} dialog={dialog} close={close}/>}
     </div>

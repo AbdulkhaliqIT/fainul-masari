@@ -10,7 +10,6 @@ import '../../core/constants/db_enums.dart';
 import '../../core/network/dio_client.dart';
 import '../../core/network/socket_service.dart';
 import '../../core/services/reverse_geocoding_service.dart';
-import '../../core/utils/geo_utils.dart';
 import '../../models/passenger_ride_models.dart';
 import '../auth/passenger_auth_controller.dart';
 import '../home/screens/passenger_home_screen.dart';
@@ -45,8 +44,9 @@ class PassengerRideController extends GetxController {
   final RxString selectionMode = 'dropoff'.obs;
 
   // فئات المركبات والتسعير وخيارات الطلب
-  final RxList<VehicleCategoryModel> categories =
-      <VehicleCategoryModel>[...VehicleCategoryModel.defaultCategories].obs;
+  final RxList<VehicleCategoryModel> categories = <VehicleCategoryModel>[
+    ...VehicleCategoryModel.defaultCategories,
+  ].obs;
   final RxInt selectedCategoryId = 1.obs;
   final RxString paymentMethod = 'cash'.obs; // 'cash' أو 'wallet'
   final RxBool isScheduled = false.obs;
@@ -54,6 +54,7 @@ class PassengerRideController extends GetxController {
 
   final Rxn<FareEstimateModel> fareEstimate = Rxn<FareEstimateModel>();
   final RxBool isEstimating = false.obs;
+  final RxBool fareEstimateFailed = false.obs;
   final RxBool isRequestingRide = false.obs;
 
   // السائقون المتصلون حول العميل
@@ -72,6 +73,9 @@ class PassengerRideController extends GetxController {
   final RxBool isCancelling = false.obs;
 
   Timer? _driversTimer;
+  int _estimateRevision = 0;
+  int _pickupRevision = 0;
+  int _dropoffRevision = 0;
 
   @override
   void onInit() {
@@ -112,7 +116,12 @@ class PassengerRideController extends GetxController {
           .toList();
       if (fetched.isNotEmpty) {
         categories.assignAll(fetched);
-        selectedCategoryId.value = fetched.first.categoryId;
+        if (!fetched.any(
+          (category) => category.categoryId == selectedCategoryId.value,
+        )) {
+          selectedCategoryId.value = fetched.first.categoryId;
+          await estimateFare();
+        }
       }
     } catch (_) {}
   }
@@ -134,11 +143,13 @@ class PassengerRideController extends GetxController {
   /// اختيار معلم مرجعي من جدول locations كنقطة انطلاق أو وجهة حسب الوضع النشط
   Future<void> selectReferenceLocation(ReferenceLocationModel loc) async {
     if (selectionMode.value == 'pickup') {
+      _pickupRevision++;
       pickupLat.value = loc.latitude;
       pickupLng.value = loc.longitude;
       pickupAddress.value = loc.title;
       pickupLocationId.value = loc.locationId;
     } else {
+      _dropoffRevision++;
       dropoffLat.value = loc.latitude;
       dropoffLng.value = loc.longitude;
       dropoffAddress.value = loc.title;
@@ -165,6 +176,10 @@ class PassengerRideController extends GetxController {
 
   /// تحديد نقطة الانطلاق تلقائياً عبر GPS (مع بديل إب عند التعذر)
   Future<void> detectCurrentLocationAsPickup() async {
+    final revision = ++_pickupRevision;
+    var latitude = pickupLat.value;
+    var longitude = pickupLng.value;
+    var locationId = pickupLocationId.value;
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
       if (enabled) {
@@ -180,17 +195,23 @@ class PassengerRideController extends GetxController {
               timeLimit: Duration(seconds: 4),
             ),
           );
-          pickupLat.value = double.parse(pos.latitude.toStringAsFixed(6));
-          pickupLng.value = double.parse(pos.longitude.toStringAsFixed(6));
-          pickupLocationId.value = null;
+          latitude = double.parse(pos.latitude.toStringAsFixed(6));
+          longitude = double.parse(pos.longitude.toStringAsFixed(6));
+          locationId = null;
         }
       }
     } catch (_) {}
 
-    pickupAddress.value = await ReverseGeocodingService.resolveAddress(
-      pickupLat.value,
-      pickupLng.value,
+    if (isClosed || revision != _pickupRevision) return;
+    final address = await ReverseGeocodingService.resolveAddress(
+      latitude,
+      longitude,
     );
+    if (isClosed || revision != _pickupRevision) return;
+    pickupLat.value = latitude;
+    pickupLng.value = longitude;
+    pickupLocationId.value = locationId;
+    pickupAddress.value = address;
     if (dropoffLat.value != null && dropoffLng.value != null) {
       await estimateFare();
     }
@@ -198,11 +219,19 @@ class PassengerRideController extends GetxController {
 
   /// النقر على الخريطة لتحديد نقطة الانطلاق أو الوجهة
   Future<void> onMapTapped(double lat, double lng) async {
+    final isPickup = selectionMode.value == 'pickup';
+    final revision = isPickup ? ++_pickupRevision : ++_dropoffRevision;
     final cleanLat = double.parse(lat.toStringAsFixed(6));
     final cleanLng = double.parse(lng.toStringAsFixed(6));
-    final addr = await ReverseGeocodingService.resolveAddress(cleanLat, cleanLng);
+    final addr = await ReverseGeocodingService.resolveAddress(
+      cleanLat,
+      cleanLng,
+    );
+    if (isClosed || revision != (isPickup ? _pickupRevision : _dropoffRevision)) {
+      return;
+    }
 
-    if (selectionMode.value == 'pickup') {
+    if (isPickup) {
       pickupLat.value = cleanLat;
       pickupLng.value = cleanLng;
       pickupAddress.value = addr;
@@ -222,65 +251,58 @@ class PassengerRideController extends GetxController {
   /// حساب التسعيرة المسبقة عبر POST /api/v1/pricing/estimate
   Future<void> estimateFare() async {
     if (dropoffLat.value == null || dropoffLng.value == null) return;
+    final revision = ++_estimateRevision;
+    final categoryId = selectedCategoryId.value;
+    fareEstimate.value = null;
+    fareEstimateFailed.value = false;
     isEstimating.value = true;
     try {
       final res = await _dioClient.post(
         ApiEndpoints.estimateFare,
         data: {
-          'category_id': selectedCategoryId.value,
+          'category_id': categoryId,
           'pickup_lat': pickupLat.value,
           'pickup_lng': pickupLng.value,
           'dropoff_lat': dropoffLat.value,
           'dropoff_lng': dropoffLng.value,
         },
       );
+      if (isClosed || revision != _estimateRevision) return;
       final body = res.data as Map<String, dynamic>;
       final data = body['data'];
-      if (data is Map<String, dynamic>) {
-        // يدعم استجابة فئة واحدة أو قائمة estimates
-        if (data['estimates'] is List && (data['estimates'] as List).isNotEmpty) {
-          final list = (data['estimates'] as List).whereType<Map<String, dynamic>>();
-          final match = list.firstWhere(
-            (e) =>
-                (e['category_id'] ?? e['category']?['category_id']) ==
-                selectedCategoryId.value,
-            orElse: () => list.first,
-          );
-          fareEstimate.value = FareEstimateModel.fromJson({
-            ...match,
-            'distance_km': data['distance_km'] ?? match['distance_km'],
-            'duration_minutes':
-                data['duration_minutes'] ?? match['duration_minutes'],
-          });
-        } else {
-          fareEstimate.value = FareEstimateModel.fromJson(data);
-        }
+      if (body['success'] != true || data is! Map<String, dynamic>) {
+        throw const FormatException('استجابة التسعير غير صالحة');
       }
+      final rawEstimates = data['estimates'];
+      final quote = rawEstimates is List
+          ? rawEstimates.whereType<Map<String, dynamic>>().firstWhere(
+              (item) =>
+                  (item['category_id'] ?? item['category']?['category_id']) ==
+                  categoryId,
+            )
+          : data;
+      final estimate = FareEstimateModel.fromJson({
+        ...quote,
+        'distance_km': data['distance_km'] ?? quote['distance_km'],
+        'duration_minutes':
+            data['duration_minutes'] ?? quote['duration_minutes'],
+      });
+      final rawFare = quote['estimated_fare'] ?? quote['fare'];
+      if (estimate.categoryId != categoryId ||
+          rawFare == null ||
+          !estimate.estimatedFare.isFinite ||
+          estimate.estimatedFare < 0) {
+        throw const FormatException('تسعيرة الفئة المطلوبة غير متاحة');
+      }
+      fareEstimate.value = estimate;
     } catch (_) {
-      // تقدير محلي احتياطي بـ Haversine
-      final distM = GeoUtils.calculateDistanceMeters(
-        pickupLat.value,
-        pickupLng.value,
-        dropoffLat.value!,
-        dropoffLng.value!,
-      );
-      final km = (distM / 1000.0).clamp(0.2, 500.0);
-      final mins = GeoUtils.estimateEtaMinutes(distM);
-      final cat = categories.firstWhere(
-        (c) => c.categoryId == selectedCategoryId.value,
-        orElse: () => VehicleCategoryModel.defaultCategories.first,
-      );
-      final base = cat.baseFare ?? 500.0;
-      fareEstimate.value = FareEstimateModel(
-        categoryId: cat.categoryId,
-        categoryName: cat.categoryName,
-        distanceKm: double.parse(km.toStringAsFixed(2)),
-        durationMinutes: mins,
-        estimatedFare: double.parse((base + km * 200 + mins * 20).toStringAsFixed(0)),
-        currency: 'YER',
-      );
+      if (!isClosed && revision == _estimateRevision) {
+        fareEstimateFailed.value = true;
+      }
     } finally {
-      isEstimating.value = false;
+      if (!isClosed && revision == _estimateRevision) {
+        isEstimating.value = false;
+      }
     }
   }
 
@@ -294,7 +316,11 @@ class PassengerRideController extends GetxController {
       _showError('يرجى اختيار موعد الرحلة المجدولة');
       return;
     }
-    if (isRequestingRide.value) return;
+    if (isRequestingRide.value || isEstimating.value) return;
+    if (fareEstimate.value == null) {
+      _showError('يرجى الحصول على أجرة الرحلة أولًا');
+      return;
+    }
     isRequestingRide.value = true;
 
     try {
@@ -366,7 +392,9 @@ class PassengerRideController extends GetxController {
     isCancelling.value = true;
     try {
       if (ride == null && pending != null) {
-        await _dioClient.patch(ApiEndpoints.cancelRideRequest(pending.requestId));
+        await _dioClient.patch(
+          ApiEndpoints.cancelRideRequest(pending.requestId),
+        );
         pendingRequest.value = null;
         _showInfo('تم إلغاء طلب الرحلة بنجاح');
         Get.offAll(() => const PassengerHomeScreen());
@@ -380,8 +408,9 @@ class PassengerRideController extends GetxController {
         ApiEndpoints.rideStatus(ride.rideId),
         data: {
           'ride_status': RideStatusEnum.cancelled,
-          'cancellation_reason':
-              reason.trim().isNotEmpty ? reason.trim() : 'إلغاء من قِبل العميل',
+          'cancellation_reason': reason.trim().isNotEmpty
+              ? reason.trim()
+              : 'إلغاء من قِبل العميل',
         },
       );
       activeRide.value = null;
@@ -445,7 +474,9 @@ class PassengerRideController extends GetxController {
         activeRide.value = ride;
         _socketService.joinRideRoom(ride.rideId);
         HapticFeedback.heavyImpact();
-        _showSuccess('قبل الكابتن ${ride.driverName} رحلتك وهو في الطريق إليك!');
+        _showSuccess(
+          'قبل الكابتن ${ride.driverName} رحلتك وهو في الطريق إليك!',
+        );
       } catch (_) {}
     };
 
@@ -487,8 +518,8 @@ class PassengerRideController extends GetxController {
         liveDriverHeading.value = (data['heading'] as num).toDouble();
       }
       if (data['remaining_distance_km'] is num) {
-        liveRemainingDistanceKm.value =
-            (data['remaining_distance_km'] as num).toDouble();
+        liveRemainingDistanceKm.value = (data['remaining_distance_km'] as num)
+            .toDouble();
       }
       if (data['eta_minutes'] is num) {
         liveEtaMinutes.value = (data['eta_minutes'] as num).toInt();
@@ -497,8 +528,9 @@ class PassengerRideController extends GetxController {
 
     _socketService.onDriverNearPickup = (data) {
       HapticFeedback.heavyImpact();
-      final msg = (data['passenger_message'] ?? 'السائق قريب جداً من موقعك الآن')
-          .toString();
+      final msg =
+          (data['passenger_message'] ?? 'السائق قريب جداً من موقعك الآن')
+              .toString();
       _showInfo(msg);
     };
 

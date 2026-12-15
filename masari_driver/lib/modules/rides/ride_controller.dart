@@ -14,6 +14,10 @@ import '../home/driver_home_controller.dart';
 import '../home/screens/driver_home_screen.dart';
 import 'screens/active_ride_screen.dart';
 
+enum RideRequestsLoadState { loading, ready, failed }
+
+enum RideRecoveryState { checking, ready, failed }
+
 /// وحدة التحكم باستقبال وتنفيذ الرحلات عبر REST API و Socket.IO
 class RideController extends GetxController {
   final DioClient _dioClient = DioClient();
@@ -22,11 +26,13 @@ class RideController extends GetxController {
 
   final RxList<RideRequestModel> availableRequests = <RideRequestModel>[].obs;
   final Rxn<ActiveRideModel> activeRide = Rxn<ActiveRideModel>();
+  final rideRecoveryState = RideRecoveryState.checking.obs;
 
   static const double proximityThresholdMeters = 200.0;
   static const double nearbyRequestRadiusMeters = 15000.0;
 
   final RxBool isLoadingRequests = false.obs;
+  final requestsLoadState = RideRequestsLoadState.loading.obs;
   final RxnInt acceptingRequestId = RxnInt();
   final RxBool isUpdatingStatus = false.obs;
   final RxInt rideLocationBroadcastCount = 0.obs;
@@ -40,21 +46,33 @@ class RideController extends GetxController {
   final Set<String> _alertedStages = <String>{};
 
   Timer? _rideLocationTimer;
-  Timer? _requestsPollTimer;
+  Timer? _availableRequestsTimer;
+  Future<void>? _availableRequestsFetch;
+  Future<ActiveRideModel?>? _activeRideFetch;
 
-  RxBool get isSocketConnected => _socketService.isConnected;
+  bool get _canReceiveRequests =>
+      !isClosed &&
+      rideRecoveryState.value == RideRecoveryState.ready &&
+      _authController.currentUser.value?.availabilityStatus == 'online' &&
+      activeRide.value == null;
 
   @override
   void onInit() {
     super.onInit();
     _bindSocketCallbacks();
+    _availableRequestsTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (acceptingRequestId.value == null &&
+          requestsLoadState.value != RideRequestsLoadState.failed) {
+        unawaited(fetchAvailableRequests(background: true));
+      }
+    });
     unawaited(initializeRideSystem());
   }
 
   @override
   void onClose() {
+    _availableRequestsTimer?.cancel();
     _stopActiveRideLocationBroadcast();
-    _stopRequestsPolling();
     super.onClose();
   }
 
@@ -65,17 +83,13 @@ class RideController extends GetxController {
     final isOnline = availability == 'online';
 
     await _socketService.connect(joinOnlineOnConnect: isOnline);
+    await recoverActiveRide();
+  }
 
-    // 1. التحقق من وجود رحلة نشطة مسبقاً
-    final existingRide = await checkActiveRide(navigateIfFound: true);
-    if (existingRide != null) {
-      return;
-    }
-
-    // 2. إذا كان السائق متصلاً نجلب الطلبات المفتوحة المتاحة ونفعّل المزامنة الدورية
-    if (isOnline) {
-      await fetchAvailableRequests(silent: true);
-      _startRequestsPolling();
+  Future<void> recoverActiveRide() async {
+    final ride = await checkActiveRide(navigateIfFound: true);
+    if (ride == null) {
+      await fetchAvailableRequests();
     }
   }
 
@@ -83,86 +97,121 @@ class RideController extends GetxController {
   Future<void> onDriverWentOnline() async {
     await _socketService.connect(joinOnlineOnConnect: true);
     _socketService.joinDriversOnline();
-    await fetchAvailableRequests(silent: true);
-    _startRequestsPolling();
+    await fetchAvailableRequests();
   }
 
   /// استدعاء عند تحول السائق إلى offline
   void onDriverWentOffline() {
-    _stopRequestsPolling();
     _socketService.leaveDriversOnline();
     availableRequests.clear();
+    requestsLoadState.value = RideRequestsLoadState.loading;
   }
 
-  void _startRequestsPolling() {
-    _stopRequestsPolling();
-    _requestsPollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
-      final isOnline =
-          (_authController.currentUser.value?.availabilityStatus ?? 'offline') ==
-              'online';
-      if (isOnline && activeRide.value == null) {
-        unawaited(fetchAvailableRequests(silent: true));
-      }
-    });
+  Future<ActiveRideModel?> checkActiveRide({bool navigateIfFound = false}) {
+    final driverId = _authController.currentUser.value?.userId;
+    if (isClosed || driverId == null) {
+      return Future<ActiveRideModel?>.value();
+    }
+    return _activeRideFetch ??=
+        _checkActiveRide(
+          driverId,
+          navigateIfFound: navigateIfFound,
+        ).whenComplete(() {
+          _activeRideFetch = null;
+        });
   }
 
-  void _stopRequestsPolling() {
-    _requestsPollTimer?.cancel();
-    _requestsPollTimer = null;
-  }
-
-  /// التحقق من وجود رحلة نشطة عبر GET /api/v1/rides/active
-  Future<ActiveRideModel?> checkActiveRide({bool navigateIfFound = false}) async {
+  Future<ActiveRideModel?> _checkActiveRide(
+    int driverId, {
+    required bool navigateIfFound,
+  }) async {
+    rideRecoveryState.value = RideRecoveryState.checking;
     try {
-      final response = await _dioClient.get(ApiEndpoints.activeRide);
-      final body = response.data as Map<String, dynamic>;
-      final data = body['data'];
-      if (data is Map<String, dynamic>) {
-        final ride = ActiveRideModel.fromJson(data);
-        if (ride.isActive) {
-          activeRide.value = ride;
-          _socketService.joinRideRoom(ride.rideId);
-          _startActiveRideLocationBroadcast();
-          if (navigateIfFound) {
-            Get.to(() => const ActiveRideScreen());
-          }
-          return ride;
-        }
+      final ride = await _findActiveDriverRide(driverId);
+      if (isClosed) return null;
+
+      if (ride != null &&
+          _authController.currentUser.value?.availabilityStatus != 'on_trip') {
+        await _authController.updateAvailabilityLocally('on_trip');
+        if (isClosed) return null;
       }
-      activeRide.value = null;
-      return null;
+      activeRide.value = ride;
+      if (ride != null) {
+        _socketService.joinRideRoom(ride.rideId);
+        _startActiveRideLocationBroadcast();
+      }
+      rideRecoveryState.value = RideRecoveryState.ready;
+      if (ride != null && navigateIfFound) {
+        Get.to(() => const ActiveRideScreen());
+      }
+      return ride;
     } catch (_) {
+      if (!isClosed) rideRecoveryState.value = RideRecoveryState.failed;
       return null;
     }
   }
 
-  /// جلب طلبات الرحلات المفتوحة عبر GET /api/v1/ride-requests/available
-  Future<void> fetchAvailableRequests({bool silent = false}) async {
-    if (isLoadingRequests.value) return;
+  Future<ActiveRideModel?> _findActiveDriverRide(int driverId) async {
+    final response = await _dioClient.get(ApiEndpoints.activeRide);
+    final body = response.data as Map<String, dynamic>;
+    if (body['success'] != true) {
+      throw const FormatException('استجابة الرحلات غير صالحة');
+    }
+    final data = body['data'];
+    if (data == null) return null;
+    final row = data as Map<String, dynamic>;
+    final ride = ActiveRideModel.fromJson(row);
+    if (row['ride_status'] != ride.rideStatus ||
+        !ride.isActive ||
+        ride.rideId <= 0 ||
+        ride.requestId <= 0 ||
+        ride.driverId != driverId) {
+      throw const FormatException('بيانات الرحلة النشطة غير صالحة');
+    }
+    return ride;
+  }
+
+  Future<void> fetchAvailableRequests({bool background = false}) {
+    if (!_canReceiveRequests) return Future<void>.value();
+    return _availableRequestsFetch ??=
+        _loadAvailableRequests(background: background).whenComplete(() {
+          _availableRequestsFetch = null;
+        });
+  }
+
+  Future<void> _loadAvailableRequests({required bool background}) async {
     isLoadingRequests.value = true;
+    if (!background) requestsLoadState.value = RideRequestsLoadState.loading;
 
     try {
       final response = await _dioClient.get(ApiEndpoints.availableRideRequests);
       final body = response.data as Map<String, dynamic>;
-      final rawList = body['data'] as List<dynamic>? ?? const [];
-      availableRequests.assignAll(
-        rawList
-            .whereType<Map<String, dynamic>>()
-            .map(RideRequestModel.fromJson)
-            .toList(),
-      );
-    } catch (error) {
-      if (!silent) {
-        _showErrorSnackbar(DioClient.extractErrorMessage(error));
+      final rawList = body['data'];
+      if (body['success'] != true || rawList is! List) {
+        throw const FormatException('استجابة قائمة الطلبات غير صالحة');
+      }
+      final requests = rawList
+          .cast<Map<String, dynamic>>()
+          .map(RideRequestModel.fromJson)
+          .toList(growable: false);
+      if (requests.any((request) => request.requestId <= 0)) {
+        throw const FormatException('معرّف طلب الرحلة غير صالح');
+      }
+      if (!_canReceiveRequests) return;
+      availableRequests.assignAll(requests);
+      requestsLoadState.value = RideRequestsLoadState.ready;
+    } catch (_) {
+      if (_canReceiveRequests) {
+        requestsLoadState.value = RideRequestsLoadState.failed;
       }
     } finally {
       isLoadingRequests.value = false;
     }
   }
 
-  /// قبول طلب رحلة عبر POST /api/v1/ride-requests/:id/accept والانتقال لـ ActiveRideScreen
+  /// قبول الطلب بمعرّفه ثم متابعة الرحلة بمعرّف الرحلة الذي أعاده الخادم.
   Future<void> acceptRequest(RideRequestModel request) async {
-    if (acceptingRequestId.value != null) return;
+    if (acceptingRequestId.value != null || !_canReceiveRequests) return;
     acceptingRequestId.value = request.requestId;
 
     try {
@@ -172,20 +221,34 @@ class RideController extends GetxController {
       final body = response.data as Map<String, dynamic>;
       final data = body['data'] as Map<String, dynamic>;
       final ride = ActiveRideModel.fromJson(data);
+      if (body['success'] != true ||
+          ride.rideId <= 0 ||
+          ride.requestId != request.requestId) {
+        throw const FormatException('تعذّر تأكيد معرّف الرحلة المقبولة');
+      }
 
       activeRide.value = ride;
-      availableRequests.removeWhere((r) => r.requestId == request.requestId);
+      availableRequests.clear();
+      requestsLoadState.value = RideRequestsLoadState.loading;
       await _authController.updateAvailabilityLocally('on_trip');
 
       // الانضمام لغرفة الرحلة وبث الموقع اللحظي عبر Socket.IO
       _socketService.joinRideRoom(ride.rideId);
       _startActiveRideLocationBroadcast();
 
-      _showSuccessSnackbar('تم قبول الرحلة بنجاح! توجه الآن لنقطة انطلاق الراكب.');
+      _showSuccessSnackbar(
+        'تم قبول الرحلة بنجاح! توجه الآن لنقطة انطلاق الراكب.',
+      );
       Get.to(() => const ActiveRideScreen());
     } catch (error) {
-      _showErrorSnackbar(DioClient.extractErrorMessage(error));
-      await fetchAvailableRequests(silent: true);
+      _showErrorSnackbar(
+        error is FormatException
+            ? error.message
+            : DioClient.extractErrorMessage(error),
+      );
+      final ongoingFetch = _availableRequestsFetch;
+      if (ongoingFetch != null) await ongoingFetch;
+      await fetchAvailableRequests();
     } finally {
       acceptingRequestId.value = null;
     }
@@ -269,10 +332,12 @@ class RideController extends GetxController {
     }
 
     final isDropoffStage = ride.rideStatus == 'in_progress';
-    final targetLat =
-        isDropoffStage ? ride.dropoffLatitude : ride.pickupLatitude;
-    final targetLng =
-        isDropoffStage ? ride.dropoffLongitude : ride.pickupLongitude;
+    final targetLat = isDropoffStage
+        ? ride.dropoffLatitude
+        : ride.pickupLatitude;
+    final targetLng = isDropoffStage
+        ? ride.dropoffLongitude
+        : ride.pickupLongitude;
 
     final distMeters = GeoUtils.calculateDistanceMeters(
       driverLat,
@@ -285,7 +350,8 @@ class RideController extends GetxController {
 
     final nearPickupNow =
         ride.rideStatus == 'accepted' && distMeters <= proximityThresholdMeters;
-    final nearDropoffNow = ride.rideStatus == 'in_progress' &&
+    final nearDropoffNow =
+        ride.rideStatus == 'in_progress' &&
         distMeters <= proximityThresholdMeters;
 
     isNearPickup.value = nearPickupNow;
@@ -354,15 +420,21 @@ class RideController extends GetxController {
   }
 
   void _bindSocketCallbacks() {
-    _socketService.onNewRideRequest = (data) {
-      try {
-        final req = RideRequestModel.fromJson(data);
-        final exists = availableRequests.any((r) => r.requestId == req.requestId);
-        if (!exists) {
-          availableRequests.insert(0, req);
-          _showIncomingRequestBanner(req);
+    _socketService.onNewRideRequest = (data) async {
+      final requestId = int.tryParse(data['request_id'].toString());
+      if (requestId == null ||
+          !_canReceiveRequests ||
+          availableRequests.any((request) => request.requestId == requestId)) {
+        return;
+      }
+      await fetchAvailableRequests(background: true);
+      if (requestsLoadState.value != RideRequestsLoadState.ready) return;
+      for (final request in availableRequests) {
+        if (request.requestId == requestId) {
+          _showIncomingRequestBanner(request);
+          break;
         }
-      } catch (_) {}
+      }
     };
 
     _socketService.onRideRequestTaken = (data) {
@@ -373,9 +445,11 @@ class RideController extends GetxController {
     };
 
     _socketService.onRideRequestCancelled = (data) {
-      final cancelledId = int.tryParse((data['request_id'] ?? '').toString());
+      final cancelledId = int.tryParse(data['request_id'].toString());
       if (cancelledId != null) {
-        availableRequests.removeWhere((r) => r.requestId == cancelledId);
+        availableRequests.removeWhere(
+          (request) => request.requestId == cancelledId,
+        );
       }
     };
 
@@ -451,7 +525,7 @@ class RideController extends GetxController {
     // تحديث إحصائيات السائق وحالته (total_completed_rides + online) من السيرفر
     await _authController.refreshDriverStatus(showFeedback: false);
     _socketService.joinDriversOnline();
-    unawaited(fetchAvailableRequests(silent: true));
+    unawaited(fetchAvailableRequests());
 
     Get.offAll(() => const DriverHomeScreen());
 
@@ -460,7 +534,8 @@ class RideController extends GetxController {
     final actualDist =
         completedRide.actualDistanceKm ?? completedRide.estimatedDistanceKm;
     final actualDur =
-        completedRide.actualDurationMinutes ?? completedRide.estimatedDurationMinutes;
+        completedRide.actualDurationMinutes ??
+        completedRide.estimatedDurationMinutes;
 
     Get.dialog(
       AlertDialog(
@@ -540,7 +615,7 @@ class RideController extends GetxController {
 
     await _authController.refreshDriverStatus(showFeedback: false);
     _socketService.joinDriversOnline();
-    unawaited(fetchAvailableRequests(silent: true));
+    unawaited(fetchAvailableRequests());
 
     Get.offAll(() => const DriverHomeScreen());
     _showInfoSnackbar(message);
@@ -573,16 +648,19 @@ class RideController extends GetxController {
           ? 'طلب رحلة قريب منك على بُعد ${GeoUtils.formatDistanceArabic(distToPickup)}'
           : 'طلب رحلة جديد من ${req.passengerName}',
       'الراكب: ${req.passengerName} • من: ${req.pickupAddress} ← إلى: ${req.dropoffAddress}\n'
-          'المسافة: ${req.estimatedDistanceKm.toStringAsFixed(1)} كم • الأجرة: ${req.estimatedFare.toStringAsFixed(0)} ريال',
+      'المسافة: ${req.estimatedDistanceKm.toStringAsFixed(1)} كم • الأجرة: ${req.estimatedFare.toStringAsFixed(0)} ريال',
       snackPosition: SnackPosition.TOP,
       duration: const Duration(seconds: 6),
-      backgroundColor:
-          isNearby ? const Color(0xFF0F766E) : const Color(0xFF0F172A),
+      backgroundColor: isNearby
+          ? const Color(0xFF0F766E)
+          : const Color(0xFF0F172A),
       colorText: Colors.white,
       margin: const EdgeInsets.all(14),
       borderRadius: 14,
-      icon: const Icon(Icons.notifications_active_rounded,
-          color: Color(0xFF34D399)),
+      icon: const Icon(
+        Icons.notifications_active_rounded,
+        color: Color(0xFF34D399),
+      ),
     );
   }
 

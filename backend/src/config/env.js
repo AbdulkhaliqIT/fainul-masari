@@ -29,6 +29,7 @@ const deriveRefreshSecret = (secret) =>
   crypto.createHmac('sha256', secret).update('masari-refresh-secret').digest('hex');
 
 const env = Object.freeze({
+  host: process.env.HOST?.trim() || '0.0.0.0',
   port: parsePositiveInt(process.env.PORT, 5000),
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production',

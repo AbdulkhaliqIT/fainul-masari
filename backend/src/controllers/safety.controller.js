@@ -180,7 +180,7 @@ const adminUpdateSosStatus = asyncHandler(async (req, res) => {
 // 5. جهات وأرقام الطوارئ (Emergency Contacts)
 // ============================================================================
 const listEmergencyContacts = asyncHandler(async (req, res) => {
-  const contacts = await safetyService.listEmergencyContacts();
+  const contacts = await safetyService.listEmergencyContacts(req.user.userId);
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم جلب قائمة جهات اتصال الطوارئ بنجاح',

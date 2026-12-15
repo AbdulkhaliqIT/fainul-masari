@@ -66,6 +66,8 @@ safetyRouter.get(
 );
 
 // المفقودات
+safetyRouter.get('/lost-items', authenticate, safetyController.listMyLostItems);
+
 safetyRouter.post(
   '/lost-items',
   authenticate,

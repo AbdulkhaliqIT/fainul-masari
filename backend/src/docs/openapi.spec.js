@@ -46,7 +46,7 @@ const TAGS = [
 const ep = (
   tag,
   summary,
-  { auth = true, permission = null, params = [], bodyProps = null, status = 200 } = {}
+  { auth = true, permission = null, params = [], bodyProps = null, bodyRequired = true, status = 200 } = {}
 ) => {
   const op = {
     tags: [tag],
@@ -99,7 +99,7 @@ const ep = (
 
   if (bodyProps) {
     op.requestBody = {
-      required: true,
+      required: bodyRequired,
       content: {
         'application/json': {
           schema: {
@@ -121,6 +121,30 @@ const idParam = (name = 'id', description = 'المعرّف الرقمي الم�
   description,
   schema: { type: 'integer', minimum: 1 }
 });
+
+const rideRequestProperties = {
+  category_id: { type: 'integer' },
+  category_code: { type: 'string' },
+  pickup_location_id: { type: 'integer' },
+  dropoff_location_id: { type: 'integer' },
+  pickup_address: { type: 'string' },
+  dropoff_address: { type: 'string' },
+  pickup_latitude: { type: 'number' },
+  pickup_longitude: { type: 'number' },
+  dropoff_latitude: { type: 'number' },
+  dropoff_longitude: { type: 'number' },
+  pickup_lat: { type: 'number' },
+  pickup_lng: { type: 'number' },
+  dropoff_lat: { type: 'number' },
+  dropoff_lng: { type: 'number' }
+};
+
+const mobileRideRequest = ep('Ride Requests & Rides Lifecycle',
+  'إنشاء طلب رحلة بفئة وموقعَي مرجع أو إحداثيات', {
+    permission: PERMISSIONS.PASSENGER_RIDES_REQUEST,
+    bodyProps: rideRequestProperties,
+    status: 201
+  });
 
 const openApiSpec = {
   openapi: '3.0.3',
@@ -591,10 +615,16 @@ const openApiSpec = {
     // Batch 6: Ride Requests & Rides Lifecycle (10 endpoints)
     // ------------------------------------------------------------------------
     '/api/v1/ride-requests': {
-      post: ep('Ride Requests & Rides Lifecycle', 'إنشاء طلب رحلة جديد والبحث عن أقرب السائقين المتاحين', {
-        permission: PERMISSIONS.PASSENGER_RIDES_REQUEST,
-        status: 201
-      })
+      post: mobileRideRequest
+    },
+    '/api/v1/rides': {
+      post: mobileRideRequest
+    },
+    '/api/v1/rides/active': {
+      get: ep('Ride Requests & Rides Lifecycle', 'عرض الرحلة النشطة لحساب الراكب أو السائق، أو قيمة null')
+    },
+    '/api/v1/rides/history': {
+      get: ep('Ride Requests & Rides Lifecycle', 'عرض سجل الرحلات لتطبيقَي الهاتف')
     },
     '/api/v1/ride-requests/active': {
       get: ep('Ride Requests & Rides Lifecycle', 'جلب طلب الرحلة النشط الحالي للراكب')
@@ -602,7 +632,23 @@ const openApiSpec = {
     '/api/v1/ride-requests/{id}/cancel': {
       patch: ep('Ride Requests & Rides Lifecycle', 'إلغاء طلب رحلة معلّق (pending) من قِبل الراكب', {
         permission: PERMISSIONS.PASSENGER_RIDES_CANCEL,
-        params: [idParam()]
+        params: [idParam()],
+        bodyProps: { cancellation_reason: { type: 'string', maxLength: 500 } },
+        bodyRequired: false
+      })
+    },
+    '/api/v1/ride-requests/available': {
+      get: ep('Ride Requests & Rides Lifecycle', 'عرض الطلبات المطابقة للمركبات المفعّلة للسائق المتاح', {
+        permission: PERMISSIONS.DRIVER_RIDES_ACCEPT
+      })
+    },
+    '/api/v1/ride-requests/{id}/accept': {
+      post: ep('Ride Requests & Rides Lifecycle', 'قبول الطلب بمعرّف الطلب وإرجاع معرّف الرحلة', {
+        permission: PERMISSIONS.DRIVER_RIDES_ACCEPT,
+        params: [idParam()],
+        bodyProps: { vehicle_id: { type: 'integer' } },
+        bodyRequired: false,
+        status: 201
       })
     },
     '/api/v1/driver/ride-requests/available': {
@@ -630,6 +676,7 @@ const openApiSpec = {
         params: [idParam()],
         bodyProps: {
           status: { type: 'string', enum: ['arriving', 'in_progress', 'completed', 'cancelled'] },
+          ride_status: { type: 'string', enum: ['arriving', 'in_progress', 'completed', 'cancelled'] },
           actual_distance_km: { type: 'number', nullable: true },
           actual_duration_minutes: { type: 'integer', nullable: true },
           cancellation_reason: { type: 'string', nullable: true }
@@ -670,11 +717,19 @@ const openApiSpec = {
       }),
       post: ep('Safety, Quality & SOS', 'إضافة تقييم لرحلة محددة عبر مسار الرحلة', {
         params: [idParam('rideId')],
+        bodyProps: {
+          rating_value: { type: 'integer', minimum: 1, maximum: 5 },
+          score: { type: 'integer', minimum: 1, maximum: 5 },
+          comment: { type: 'string', nullable: true }
+        },
         status: 201
       })
     },
     '/api/v1/complaints': {
-      post: ep('Safety, Quality & SOS', 'تقديم شكوى مرتبطة برحلة (trg_fn_require_ride_party)', {
+      get: ep('Safety, Quality & SOS', 'عرض الشكاوى لصاحب الحساب في تطبيق الهاتف'),
+      post: ep('Safety, Quality & SOS', 'تقديم شكوى عامة أو مرتبطة برحلة', {
+        bodyProps: { ride_id: { type: 'integer', nullable: true }, subject: { type: 'string' },
+          category: { type: 'string' }, description: { type: 'string' } },
         status: 201
       })
     },
@@ -697,7 +752,11 @@ const openApiSpec = {
       })
     },
     '/api/v1/lost-items': {
+      get: ep('Safety, Quality & SOS', 'عرض بلاغات المفقودات لصاحب الحساب'),
       post: ep('Safety, Quality & SOS', 'الإبلاغ عن غرض مفقود في رحلة', {
+        bodyProps: { ride_id: { type: 'integer' }, item_description: { type: 'string' },
+          item_name: { type: 'string' }, description: { type: 'string' },
+          contact_phone: { type: 'string', description: 'يُستخدم هاتف الحساب عند غيابه' } },
         status: 201
       })
     },
@@ -717,6 +776,7 @@ const openApiSpec = {
     },
     '/api/v1/sos': {
       post: ep('Safety, Quality & SOS', 'إطلاق نداء استغاثة طارئ SOS أثناء رحلة نشطة مع البث الفوري عبر Socket.IO', {
+        bodyProps: { ride_id: { type: 'integer' }, latitude: { type: 'number' }, longitude: { type: 'number' } },
         status: 201
       })
     },
@@ -735,7 +795,7 @@ const openApiSpec = {
       })
     },
     '/api/v1/emergency-contacts': {
-      get: ep('Safety, Quality & SOS', 'عرض أرقام وجهات اتصال الطوارئ'),
+      get: ep('Safety, Quality & SOS', 'عرض الدليل العام وجهات اتصال صاحب الجلسة'),
       post: ep('Safety, Quality & SOS', 'إضافة جهة اتصال طوارئ جديدة مع دعم is_primary', {
         status: 201
       })
@@ -880,8 +940,12 @@ const openApiSpec = {
         description: 'إشعار فوري بتغير حالة الرحلة (accepted -> arriving -> in_progress -> completed / cancelled)'
       },
       'sos:alert:new': {
-        direction: 'Server -> Room (admin:live-map & ride:<rideId>)',
+        direction: 'Server -> Room (admin:sos & user:<reporterId>)',
         description: 'بث طوارئ عاجل عند إطلاق نداء استغاثة SOS أثناء رحلة نشطة'
+      },
+      'sos:alert:updated': {
+        direction: 'Server -> Room (admin:sos & user:<reporterId>)',
+        description: 'بث تحديث حالة البلاغ بعد حفظ القرار الإداري'
       },
       'notification:new': {
         direction: 'Server -> Room (user:<userId>)',

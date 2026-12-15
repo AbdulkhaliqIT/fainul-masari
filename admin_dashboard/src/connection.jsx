@@ -7,7 +7,12 @@ export function ConnectionProvider({children}) {
   useEffect(() => {
     const socket = window.io?.({auth:{token:API.getAccessToken()}});
     const change = values => setState(s => ({...s,...values}));
-    const connected = () => {change({connected:true}); window.dispatchEvent(new Event('masari:reconnected'));};
+    let hasConnected = false;
+    const connected = () => {
+      change({connected:true});
+      if (hasConnected) window.dispatchEvent(new Event('masari:reconnected'));
+      hasConnected = true;
+    };
     const disconnected = () => change({connected:false});
     const online = () => {change({online:true}); window.dispatchEvent(new Event('masari:reconnected'));};
     const offline = () => change({online:false});
@@ -17,7 +22,15 @@ export function ConnectionProvider({children}) {
     socket?.on('connect',connected);
     socket?.on('disconnect',disconnected);
     socket?.on('connect_error',disconnected);
-    for (const [source,target] of [['ride:location:update','masari:location:update'],['driver:location:update','masari:location:update'],['driver:availability:update','masari:availability:update'],['sos:alert:new','masari:sos:alert']]) {
+    for (const [source,target] of [
+      ['ride:location:update','masari:location:update'],
+      ['driver:location:update','masari:location:update'],
+      ['driver:availability:update','masari:availability:update'],
+      ['ride:accepted','masari:ride:update'],
+      ['ride:status:updated','masari:ride:update'],
+      ['sos:alert:new','masari:sos:alert'],
+      ['sos:alert:updated','masari:sos:updated']
+    ]) {
       socket?.on(source,data => window.dispatchEvent(new CustomEvent(target,{detail:data})));
     }
     const events = {online,offline,'masari:http-ok':httpOK,'masari:network-error':httpError,'masari:tokens':token};

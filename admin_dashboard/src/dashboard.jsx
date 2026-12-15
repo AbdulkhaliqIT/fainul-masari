@@ -5,9 +5,12 @@ import {ConnectionBadge, useConnection} from './connection';
 import {useRideDetails} from './rides';
 
 const kpiFields = [
-  ['passengers','total_passengers','إجمالي الركاب'],['approved-drivers','approved_drivers','سائقون معتمدون'],
+  ['users','total_users','إجمالي المستخدمين'],['passengers','total_passengers','إجمالي الركاب'],
+  ['drivers','total_drivers','إجمالي السائقين'],['approved-drivers','approved_drivers','سائقون معتمدون'],
   ['pending-drivers','pending_drivers','قيد المراجعة'],['online-drivers','online_drivers','متاحون للعمل'],
+  ['on-trip-drivers','on_trip_drivers','سائقون في رحلة'],['offline-drivers','offline_drivers','سائقون غير متصلين'],
   ['active-rides','active_rides','الرحلات النشطة'],['completed-rides','completed_rides','الرحلات المكتملة'],
+  ['cancelled-rides','cancelled_rides','الرحلات الملغاة'],
   ['total-fares','total_fares_yer','إجمالي الأجرة (ريال)'],['open-complaints','open_complaints','الشكاوى المفتوحة'],
   ['open-lost-items','open_lost_items','المفقودات المفتوحة'],['active-sos','active_sos','نداءات SOS النشطة']
 ];
@@ -18,7 +21,7 @@ function ChartView({title,id,rows,value = 'count',label = 'status',type = 'dough
     const chart = new Chart(canvas.current,{type,data:{labels:rows.map(r => r[label]),datasets:[{data:rows.map(r => Number(r[value] || 0)),backgroundColor:['#2563eb','#10b981','#38bdf8','#f59e0b','#ef4444']}]},options:{responsive:true,maintainAspectRatio:false,animation:false,plugins:{legend:{display:type !== 'bar',position:'bottom'}}}});
     return () => chart.destroy();
   },[rows,value,label,type]);
-  return <Card><h3 className="font-bold mb-3">{title}</h3><div className="h-44"><canvas ref={canvas} id={id} role="img" aria-label={title}/></div></Card>;
+  return <Card className="min-w-0"><h3 className="font-bold mb-3">{title}</h3><div className="h-44"><canvas ref={canvas} id={id} role="img" aria-label={title}/></div></Card>;
 }
 const staleAfterMs = 60000;
 const adenClock = new Intl.DateTimeFormat('ar-YE',{timeZone:'Asia/Aden',dateStyle:'short',timeStyle:'medium'});
@@ -164,8 +167,8 @@ export default function Dashboard({mapRideId}) {
         <ChartView title="إيرادات فئات المركبات (ريال)" id="chart-category-performance" rows={a.category_performance || empty} type="bar" label="category_name" value="revenue_yer"/>
       </div>}
     </div>
-    {canViewReports && <div className="grid lg:grid-cols-2 gap-5"><Card><h2 className="font-bold mb-3">أحدث الرحلات</h2><Table id="recent-rides-body" rowKey="ride_id" rows={a.recent_rides || []} columns={[
+    {canViewReports && <div className="grid lg:grid-cols-2 gap-5"><Card className="min-w-0"><h2 className="font-bold mb-3">أحدث الرحلات</h2><Table id="recent-rides-body" rowKey="ride_id" rows={a.recent_rides || []} columns={[
       ['الرحلة',r => can('rides.view') ? <Button onClick={() => showRide(r.ride_id)}>#{r.ride_id}</Button> : `#${r.ride_id}`],['الراكب',r => <Private>{r.passenger_name}</Private>],['السائق',r => <Private>{r.driver_name}</Private>],['الحالة',r => <Badge value={r.ride_status}/>],['الوقت',r => date(r.created_at)]
-    ]}/></Card>{can('audit_logs.view') && <Card><h2 className="font-bold mb-3">أحدث الإجراءات الإدارية</h2><Table id="recent-audit-body" rowKey="log_id" rows={a.recent_admin_activity || []} columns={[['السجل','log_id'],['المنفذ',l => <Private>{l.admin_name}</Private>],['العملية','action_type'],['الجدول','target_table']]}/></Card>}</div>}
+    ]}/></Card>{can('audit_logs.view') && <Card className="min-w-0"><h2 className="font-bold mb-3">أحدث الإجراءات الإدارية</h2><Table id="recent-audit-body" rowKey="log_id" rows={a.recent_admin_activity || []} columns={[['السجل','log_id'],['المنفذ',l => <Private>{l.admin_name}</Private>],['العملية','action_type'],['الجدول','target_table']]}/></Card>}</div>}
   </>;
 }

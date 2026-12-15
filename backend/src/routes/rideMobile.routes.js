@@ -1,33 +1,20 @@
 ﻿const express = require('express');
 const rideController = require('../controllers/rideMobile.controller');
-const driverExtrasController = require('../controllers/driverExtras.controller');
+const { createRideRequest, acceptRideRequest, listAvailableRideRequestsForDriver } = require('../controllers/ride.controller');
 const validate = require('../middlewares/validate.middleware');
 const { authenticate } = require('../middlewares/auth.middleware');
 const { requirePermission } = require('../middlewares/rbac.middleware');
 const { PERMISSIONS } = require('../constants/permissions');
-const {
-  validateRideIdParam,
-  validateCreateRideRequest,
-  validateAcceptRideRequest,
-  validateUpdateRideStatus
-} = require('../validators/rideMobile.validator');
+const { validateCreateRideRequest, validateAcceptRideRequest } = require('../validators/ride.validator');
 
 // مسارات طلبات الرحلات (/api/v1/ride-requests/*)
 const rideRequestsRouter = express.Router();
-
-rideRequestsRouter.post(
-  '/',
-  authenticate,
-  requirePermission(PERMISSIONS.PASSENGER_RIDES_REQUEST),
-  validate(validateCreateRideRequest),
-  rideController.createRideRequest
-);
 
 rideRequestsRouter.get(
   '/available',
   authenticate,
   requirePermission(PERMISSIONS.DRIVER_RIDES_ACCEPT),
-  rideController.listAvailableRideRequests
+  listAvailableRideRequestsForDriver
 );
 
 rideRequestsRouter.get(
@@ -42,15 +29,7 @@ rideRequestsRouter.post(
   authenticate,
   requirePermission(PERMISSIONS.DRIVER_RIDES_ACCEPT),
   validate(validateAcceptRideRequest),
-  rideController.acceptRideRequest
-);
-
-rideRequestsRouter.patch(
-  '/:id/cancel',
-  authenticate,
-  requirePermission(PERMISSIONS.PASSENGER_RIDES_CANCEL),
-  validate(validateRideIdParam),
-  rideController.cancelRideRequest
+  acceptRideRequest
 );
 
 // مسارات الرحلات الفعلية (/api/v1/rides/*)
@@ -62,32 +41,11 @@ ridesRouter.post(
   authenticate,
   requirePermission(PERMISSIONS.PASSENGER_RIDES_REQUEST),
   validate(validateCreateRideRequest),
-  rideController.createRideRequest
+  createRideRequest
 );
 
 ridesRouter.get('/active', authenticate, rideController.getActiveRide);
 ridesRouter.get('/history', authenticate, rideController.listRideHistory);
-
-ridesRouter.get(
-  '/:id',
-  authenticate,
-  validate(validateRideIdParam),
-  rideController.getRideById
-);
-
-ridesRouter.patch(
-  '/:id/status',
-  authenticate,
-  validate(validateUpdateRideStatus),
-  rideController.updateRideStatus
-);
-
-ridesRouter.post(
-  '/:id/ratings',
-  authenticate,
-  validate(validateRideIdParam),
-  driverExtrasController.createRideRating
-);
 
 module.exports = {
   rideRequestsRouter,

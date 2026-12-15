@@ -12,25 +12,14 @@ const startServer = async () => {
     const server = http.createServer(app);
     initSocketServer(server);
 
-    server.on('error', (err) => {
-      if (err.code === 'EACCES' || err.code === 'EADDRINUSE') {
-        const fallbackPort = env.port === 5000 ? 3000 : env.port + 1;
-        console.warn(`⚠️ تعذر استخدام المنفذ ${env.port} (${err.code}). يجري التبديل التلقائي إلى المنفذ البديل: ${fallbackPort}`);
-        server.listen(fallbackPort, '0.0.0.0', () => {
-          console.log(`🚀 خادم مساري (HTTP + Socket.IO) يعمل بنجاح على: http://0.0.0.0:${fallbackPort}`);
-          console.log(`🔗 لوحة تحكم مساري متاحة عبر: http://localhost:${fallbackPort}/admin/`);
-          console.log(`📖 توثيق Swagger التفاعلي متاح عبر: http://localhost:${fallbackPort}/api/v1/docs`);
-        });
-      } else {
-        throw err;
-      }
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(env.port, env.host, () => {
+        server.off('error', reject);
+        resolve();
+      });
     });
-
-    server.listen(env.port, '0.0.0.0', () => {
-      console.log(`🚀 خادم مساري (HTTP + Socket.IO) يعمل بنجاح على: http://0.0.0.0:${env.port}`);
-      console.log(`🔗 لوحة تحكم مساري متاحة عبر: http://localhost:${env.port}/admin/`);
-      console.log(`📖 توثيق Swagger التفاعلي متاح عبر: http://localhost:${env.port}/api/v1/docs`);
-    });
+    console.log(`🚀 خادم مساري (HTTP + Socket.IO) يستمع على ${env.host}:${env.port}`);
 
     // آلية الإغلاق الآمن للخادم واتصالات WebSocket وتفريغ تجمع قاعدة البيانات
     const shutdown = async (signal) => {
@@ -66,7 +55,7 @@ const startServer = async () => {
       shutdown('UNCAUGHT_EXCEPTION');
     });
   } catch (error) {
-    console.error('❌ تعذر تشغيل الخادم بسبب فشل الاتصال بقاعدة البيانات:', error.message);
+    console.error('❌ تعذر تشغيل خادم مساري:', error.code || '', error.message);
     process.exit(1);
   }
 };
