@@ -82,6 +82,20 @@ ridesRouter.patch(
   rideController.updateRideStatus
 );
 
+ridesRouter.put(
+  '/:id/cancel',
+  authenticate,
+  validate(validateRideIdParam),
+  rideController.cancelActiveRide
+);
+
+ridesRouter.put(
+  '/:id/update-destination',
+  authenticate,
+  validate(validateRideIdParam),
+  rideController.updateRideDestination
+);
+
 ridesRouter.post(
   '/:id/ratings',
   authenticate,

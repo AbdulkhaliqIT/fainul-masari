@@ -70,6 +70,170 @@ class _PassengerProfileScreenState extends State<PassengerProfileScreen> {
     );
   }
 
+  Future<void> _openChangePasswordSheet() async {
+    final currentCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    final pwdFormKey = GlobalKey<FormState>();
+    bool hideCurrent = true;
+    bool hideNew = true;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 18,
+                right: 18,
+                top: 16,
+                bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+              ),
+              child: Form(
+                key: pwdFormKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFCBD5E1),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    const Text(
+                      'تغيير كلمة المرور',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      controller: currentCtrl,
+                      obscureText: hideCurrent,
+                      decoration: InputDecoration(
+                        labelText: 'كلمة المرور الحالية',
+                        prefixIcon: const Icon(Icons.lock_outline_rounded),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            hideCurrent
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                          onPressed: () =>
+                              setModalState(() => hideCurrent = !hideCurrent),
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      validator: (v) => (v == null || v.isEmpty)
+                          ? 'يرجى إدخال كلمة المرور الحالية'
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: newCtrl,
+                      obscureText: hideNew,
+                      decoration: InputDecoration(
+                        labelText: 'كلمة المرور الجديدة (8 أحرف على الأقل)',
+                        prefixIcon: const Icon(Icons.lock_reset_rounded),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            hideNew
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                          onPressed: () =>
+                              setModalState(() => hideNew = !hideNew),
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      validator: (v) => (v == null || v.length < 8)
+                          ? 'يجب أن تتكون كلمة المرور الجديدة من 8 أحرف على الأقل'
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: confirmCtrl,
+                      obscureText: hideNew,
+                      decoration: InputDecoration(
+                        labelText: 'تأكيد كلمة المرور الجديدة',
+                        prefixIcon: const Icon(Icons.check_circle_outline),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      validator: (v) => v != newCtrl.text
+                          ? 'كلمتا المرور غير متطابقتين'
+                          : null,
+                    ),
+                    const SizedBox(height: 18),
+                    Obx(() => SizedBox(
+                          height: 48,
+                          child: FilledButton.icon(
+                            onPressed: _authCtrl.isChangingPassword.value
+                                ? null
+                                : () async {
+                                    if (!(pwdFormKey.currentState?.validate() ??
+                                        false)) {
+                                      return;
+                                    }
+                                    final ok = await _authCtrl.changePassword(
+                                      currentPassword: currentCtrl.text,
+                                      newPassword: newCtrl.text,
+                                    );
+                                    if (ok && ctx.mounted) {
+                                      Navigator.of(ctx).pop();
+                                    }
+                                  },
+                            icon: _authCtrl.isChangingPassword.value
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.security_rounded),
+                            label: const Text(
+                              'حفظ كلمة المرور الجديدة',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        )),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    Future<void>.delayed(const Duration(milliseconds: 400), () {
+      currentCtrl.dispose();
+      newCtrl.dispose();
+      confirmCtrl.dispose();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -270,7 +434,24 @@ class _PassengerProfileScreenState extends State<PassengerProfileScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  onPressed: _openChangePasswordSheet,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF0F766E),
+                    side: const BorderSide(color: Color(0xFF99F6E4)),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  icon: const Icon(Icons.lock_reset_rounded),
+                  label: const Text(
+                    'تغيير كلمة المرور',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                const SizedBox(height: 12),
                 OutlinedButton.icon(
                   onPressed: () => _authCtrl.logout(),
                   style: OutlinedButton.styleFrom(

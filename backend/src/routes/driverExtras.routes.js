@@ -40,6 +40,7 @@ const notificationsRouter = express.Router();
 notificationsRouter.get('/', authenticate, driverExtrasController.listNotifications);
 notificationsRouter.patch('/read-all', authenticate, driverExtrasController.markAllNotificationsRead);
 notificationsRouter.patch('/:id/read', authenticate, driverExtrasController.markNotificationRead);
+notificationsRouter.delete('/:id', authenticate, driverExtrasController.deleteNotification);
 
 // مسارات الشكاوى والدعم الفني (/api/v1/complaints/*)
 const complaintsRouter = express.Router();

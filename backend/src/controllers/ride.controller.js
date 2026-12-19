@@ -85,12 +85,32 @@ const cancelRideRequest = asyncHandler(async (req, res) => {
   });
 });
 
+const cancelActiveRide = asyncHandler(async (req, res) => {
+  const ride = await rideService.cancelActiveRide(req.user, req.params.id, req.body || {});
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'تم إلغاء الرحلة بنجاح',
+    data: ride
+  });
+});
+
+const updateRideDestination = asyncHandler(async (req, res) => {
+  const ride = await rideService.updateRideDestination(req.user, req.params.id, req.body || {});
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'تم تحديث مسار الرحلة والأجرة التقديرية بنجاح',
+    data: ride
+  });
+});
+
 module.exports = {
   createRideRequest,
   listAvailableRideRequests,
   listScheduledRideRequests,
   acceptRideRequest,
   cancelRideRequest,
+  cancelActiveRide,
+  updateRideDestination,
   updateRideStatus,
   getActiveRide,
   getRideById,

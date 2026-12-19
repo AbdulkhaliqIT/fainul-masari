@@ -31,6 +31,9 @@ class IbbInteractiveMap extends StatefulWidget {
   final bool isFullScreen;
   final int cameraMoveTrigger;
   final bool showCenterPinSelector;
+  final String? centerPinButtonLabel;
+  final bool hidePickupMarker;
+  final bool hideDropoffMarker;
   final VoidCallback? onTapTopLabel;
   final void Function(double lat, double lng)? onTapMap;
   final void Function(double lat, double lng)? onPickupDragged;
@@ -57,6 +60,9 @@ class IbbInteractiveMap extends StatefulWidget {
     this.isFullScreen = false,
     this.cameraMoveTrigger = 0,
     this.showCenterPinSelector = false,
+    this.centerPinButtonLabel,
+    this.hidePickupMarker = false,
+    this.hideDropoffMarker = false,
     this.onTapTopLabel,
     this.onTapMap,
     this.onPickupDragged,
@@ -324,6 +330,10 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap>
               topLabelIcon: widget.topLabelIcon,
               bottomHudText: widget.bottomHudText,
               isFullScreen: true,
+              showCenterPinSelector: widget.showCenterPinSelector,
+              centerPinButtonLabel: widget.centerPinButtonLabel,
+              hidePickupMarker: widget.hidePickupMarker,
+              hideDropoffMarker: widget.hideDropoffMarker,
               onTapMap: widget.onTapMap,
               onRecenter: widget.onRecenter,
             ),
@@ -336,16 +346,19 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap>
   @override
   Widget build(BuildContext context) {
     final center = LatLng(widget.centerLatitude, widget.centerLongitude);
-    final pickup =
-        _draggingPickup ??
-        ((widget.pickupLatitude != null && widget.pickupLongitude != null)
-            ? LatLng(widget.pickupLatitude!, widget.pickupLongitude!)
-            : null);
-    final dropoff =
-        _draggingDropoff ??
-        ((widget.dropoffLatitude != null && widget.dropoffLongitude != null)
-            ? LatLng(widget.dropoffLatitude!, widget.dropoffLongitude!)
-            : null);
+    // في وضع التحديد يمثّل المؤشر المركزي النقطة الجاري تحديدها، فلا نرسم دبوساً مكرراً لها
+    final pickup = widget.hidePickupMarker
+        ? null
+        : _draggingPickup ??
+            ((widget.pickupLatitude != null && widget.pickupLongitude != null)
+                ? LatLng(widget.pickupLatitude!, widget.pickupLongitude!)
+                : null);
+    final dropoff = widget.hideDropoffMarker
+        ? null
+        : _draggingDropoff ??
+            ((widget.dropoffLatitude != null && widget.dropoffLongitude != null)
+                ? LatLng(widget.dropoffLatitude!, widget.dropoffLongitude!)
+                : null);
     final animT = Curves.easeInOut.transform(_carAnimCtrl?.value ?? 1.0);
     final driver = (_toDriverLat != null && _toDriverLng != null)
         ? LatLng(
@@ -620,9 +633,7 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap>
                 ),
               ),
 
-            if (widget.showCenterPinSelector &&
-                _hasPanned &&
-                widget.onTapMap != null)
+            if (widget.showCenterPinSelector && widget.onTapMap != null)
               Positioned(
                 bottom: 46,
                 left: 56,
@@ -640,23 +651,24 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap>
                         setState(() => _hasPanned = false);
                         widget.onTapMap?.call(c.latitude, c.longitude);
                       },
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
                           horizontal: 14,
                           vertical: 7,
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
+                            const Icon(
                               Icons.push_pin_rounded,
                               color: Colors.white,
                               size: 15,
                             ),
-                            SizedBox(width: 6),
+                            const SizedBox(width: 6),
                             Text(
-                              'تثبيت مركز الخريطة هنا',
-                              style: TextStyle(
+                              widget.centerPinButtonLabel ??
+                                  'تثبيت مركز الخريطة هنا',
+                              style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
@@ -705,7 +717,7 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap>
                             Flexible(
                               child: Text(
                                 widget.topPlaceLabel!,
-                                maxLines: 1,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   color: Colors.white,

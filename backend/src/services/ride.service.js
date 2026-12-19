@@ -848,12 +848,216 @@ const cancelRideRequest = async (passengerId, requestId) => {
   return cancelled;
 };
 
+/**
+ * 10. إلغاء رحلة نشطة (PUT /api/v1/rides/:id/cancel) مع بث حدث ride_cancelled فوراً
+ */
+const cancelActiveRide = async (actor, rideId, payload = {}) => {
+  const reason = String(payload.cancellation_reason || payload.reason || '').trim() || 'إلغاء من قِبل المستخدم';
+  const updatedRide = await updateRideStatus(actor, rideId, {
+    status: 'cancelled',
+    cancellation_reason: reason
+  });
+
+  const io = getIo();
+  if (io) {
+    io.to(`ride_${updatedRide.ride_id}`)
+      .to(`ride:${updatedRide.ride_id}`)
+      .to(`user:${updatedRide.passenger_id}`)
+      .to(`user:${updatedRide.driver_id}`)
+      .to('admin:live-map')
+      .emit('ride_cancelled', {
+        ...updatedRide,
+        cancellation_reason: reason
+      });
+  }
+
+  return updatedRide;
+};
+
+/**
+ * 11. تعديل الوجهة أو نقطة الالتقاء لرحلة نشطة (PUT /api/v1/rides/:id/update-destination)
+ * مع إعادة حساب المسافة والسعر التقديري في قاعدة البيانات وبث حدث ride_updated فوراً
+ */
+const updateRideDestination = async (actor, rideId, payload = {}) => {
+  const numericRideId = Number(rideId);
+  const numericActorId = Number(actor.userId);
+
+  const updatedRide = await db.withTransaction(async (client) => {
+    const { rows } = await client.query(
+      `
+      SELECT r.ride_id, r.request_id, r.passenger_id, r.driver_id, r.pricing_id, r.ride_status,
+             r.pickup_latitude, r.pickup_longitude, r.pickup_address,
+             r.dropoff_latitude, r.dropoff_longitude, r.dropoff_address
+      FROM rides r
+      WHERE r.ride_id = $1
+      FOR UPDATE
+      `,
+      [numericRideId]
+    );
+
+    if (rows.length === 0) {
+      throw new AppError('الرحلة غير موجودة', 404, 'RIDE_NOT_FOUND');
+    }
+
+    const ride = rows[0];
+    if (!ACTIVE_RIDE_STATUSES.includes(ride.ride_status)) {
+      throw new AppError('لا يمكن تعديل رحلة مكتملة أو ملغاة', 409, 'RIDE_NOT_ACTIVE');
+    }
+
+    const isParticipant =
+      Number(ride.passenger_id) === numericActorId ||
+      Number(ride.driver_id) === numericActorId;
+    if (!isParticipant) {
+      throw new AppError('غير مصرح لك بتعديل هذه الرحلة', 403, 'FORBIDDEN');
+    }
+
+    const nextPickupLat =
+      payload.pickup_latitude !== undefined && ride.ride_status !== 'in_progress'
+        ? Number(payload.pickup_latitude)
+        : Number(ride.pickup_latitude);
+    const nextPickupLng =
+      payload.pickup_longitude !== undefined && ride.ride_status !== 'in_progress'
+        ? Number(payload.pickup_longitude)
+        : Number(ride.pickup_longitude);
+    const nextPickupAddr =
+      payload.pickup_address && String(payload.pickup_address).trim().length > 1 && ride.ride_status !== 'in_progress'
+        ? String(payload.pickup_address).trim()
+        : ride.pickup_address;
+
+    const nextDropoffLat =
+      payload.dropoff_latitude !== undefined
+        ? Number(payload.dropoff_latitude)
+        : Number(ride.dropoff_latitude);
+    const nextDropoffLng =
+      payload.dropoff_longitude !== undefined
+        ? Number(payload.dropoff_longitude)
+        : Number(ride.dropoff_longitude);
+    const nextDropoffAddr =
+      payload.dropoff_address && String(payload.dropoff_address).trim().length > 1
+        ? String(payload.dropoff_address).trim()
+        : ride.dropoff_address;
+
+    if (
+      !Number.isFinite(nextPickupLat) ||
+      !Number.isFinite(nextPickupLng) ||
+      !Number.isFinite(nextDropoffLat) ||
+      !Number.isFinite(nextDropoffLng)
+    ) {
+      throw new AppError('إحداثيات المسار الجديد غير صالحة', 400, 'INVALID_COORDINATES');
+    }
+
+    const rawDistanceKm = calculateHaversineDistanceKm(
+      nextPickupLat,
+      nextPickupLng,
+      nextDropoffLat,
+      nextDropoffLng
+    );
+    const estimatedDistanceKm = Number(Math.max(0.1, rawDistanceKm).toFixed(2));
+    const estimatedDurationMinutes = estimateDurationMinutes(estimatedDistanceKm);
+
+    const { rows: fareRows } = await client.query(
+      'SELECT fn_calculate_estimated_fare($1, $2, $3) AS estimated_fare',
+      [ride.pricing_id, estimatedDistanceKm, estimatedDurationMinutes]
+    );
+    const estimatedFare = Number(fareRows[0].estimated_fare);
+
+    await client.query(
+      `
+      UPDATE rides
+      SET pickup_latitude = $2,
+          pickup_longitude = $3,
+          pickup_address = $4,
+          dropoff_latitude = $5,
+          dropoff_longitude = $6,
+          dropoff_address = $7,
+          estimated_distance_km = $8,
+          estimated_duration_minutes = $9,
+          estimated_fare = $10,
+          updated_at = now()
+      WHERE ride_id = $1
+      `,
+      [
+        numericRideId,
+        nextPickupLat,
+        nextPickupLng,
+        nextPickupAddr,
+        nextDropoffLat,
+        nextDropoffLng,
+        nextDropoffAddr,
+        estimatedDistanceKm,
+        estimatedDurationMinutes,
+        estimatedFare
+      ]
+    );
+
+    if (ride.request_id) {
+      await client.query(
+        `
+        UPDATE ride_requests
+        SET pickup_latitude = $2,
+            pickup_longitude = $3,
+            pickup_address = $4,
+            dropoff_latitude = $5,
+            dropoff_longitude = $6,
+            dropoff_address = $7,
+            estimated_distance_km = $8,
+            estimated_duration_minutes = $9,
+            estimated_fare = $10,
+            updated_at = now()
+        WHERE request_id = $1
+        `,
+        [
+          ride.request_id,
+          nextPickupLat,
+          nextPickupLng,
+          nextPickupAddr,
+          nextDropoffLat,
+          nextDropoffLng,
+          nextDropoffAddr,
+          estimatedDistanceKm,
+          estimatedDurationMinutes,
+          estimatedFare
+        ]
+      );
+    }
+
+    await client.query(
+      `
+      INSERT INTO notifications (user_id, ride_id, title, message, notification_type)
+      VALUES ($1, $2, $3, $4, 'trip_update')
+      `,
+      [
+        ride.driver_id,
+        numericRideId,
+        'تم تعديل مسار الرحلة',
+        `قام الراكب بتحديث الوجهة إلى: ${nextDropoffAddr} — الأجرة التقديرية الجديدة: ${estimatedFare.toFixed(0)} ر.ي`
+      ]
+    );
+
+    return fetchRideDetailById(numericRideId, client);
+  });
+
+  const io = getIo();
+  if (io && updatedRide) {
+    io.to(`ride_${updatedRide.ride_id}`)
+      .to(`ride:${updatedRide.ride_id}`)
+      .to(`user:${updatedRide.passenger_id}`)
+      .to(`user:${updatedRide.driver_id}`)
+      .to('admin:live-map')
+      .emit('ride_updated', updatedRide);
+  }
+
+  return updatedRide;
+};
+
 module.exports = {
   createRideRequest,
   listAvailableRideRequests,
   listScheduledRideRequests,
   acceptRideRequest,
   cancelRideRequest,
+  cancelActiveRide,
+  updateRideDestination,
   updateRideStatus,
   getActiveRideForUser,
   getRideById,

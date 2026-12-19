@@ -9,16 +9,47 @@ const reverseCache = new Map();
 const MAX_CACHE_SIZE = 500;
 
 const IBB_DISTRICTS_FALLBACK = [
-  { name: 'شارع الجامعة — إب', short_name: 'شارع الجامعة', lat: 13.9860, lng: 44.1715 },
+  { name: 'جامعة إب — شارع الجامعة، إب', short_name: 'جامعة إب', lat: 13.9875, lng: 44.1708 },
+  { name: 'الجامعة الوطنية — إب', short_name: 'الجامعة الوطنية', lat: 13.9795, lng: 44.1750 },
   { name: 'جولة العدين — وسط إب', short_name: 'جولة العدين', lat: 13.9782, lng: 44.1842 },
   { name: 'حي الظهار — مدينة إب', short_name: 'حي الظهار', lat: 13.9770, lng: 44.1910 },
-  { name: 'حي المشنة — مدينة إب', short_name: 'حي المشنة', lat: 13.9580, lng: 44.1920 },
+  { name: 'دار الشرف — مدينة إب', short_name: 'دار الشرف', lat: 13.9718, lng: 44.1895 },
+  { name: 'مستشفى الثورة العام — إب', short_name: 'مستشفى الثورة', lat: 13.9685, lng: 44.1825 },
+  { name: 'مستشفى الأمومة والطفولة — إب', short_name: 'مستشفى الأمومة والطفولة', lat: 13.9645, lng: 44.1790 },
+  { name: 'السوق المركزي — مدينة إب', short_name: 'السوق المركزي', lat: 13.9667, lng: 44.1833 },
   { name: 'شارع تعز — مدينة إب', short_name: 'شارع تعز', lat: 13.9635, lng: 44.1855 },
-  { name: 'حي السبل — مدينة إب', short_name: 'حي السبل', lat: 13.9548, lng: 44.1872 },
-  { name: 'حي المعاين — إب', short_name: 'المعاين', lat: 13.9450, lng: 44.1920 },
+  { name: 'حي المشنة — مدينة إب', short_name: 'حي المشنة', lat: 13.9580, lng: 44.1920 },
+  { name: 'حي السبل — شارع تعز، إب', short_name: 'حي السبل', lat: 13.9548, lng: 44.1872 },
+  { name: 'حي المعاين — إب', short_name: 'حي المعاين', lat: 13.9450, lng: 44.1920 },
   { name: 'الدائري الغربي — مدينة إب', short_name: 'الدائري الغربي', lat: 13.9720, lng: 44.1690 },
-  { name: 'طريق العدين — غرب إب', short_name: 'طريق العدين', lat: 13.9829, lng: 44.1557 }
+  { name: 'شارع العدين — غرب إب', short_name: 'شارع العدين', lat: 13.9829, lng: 44.1557 },
+  { name: 'مفرق جبلة — جنوب إب', short_name: 'مفرق جبلة', lat: 13.9385, lng: 44.1760 },
+  { name: 'حراثة — شمال إب', short_name: 'حراثة', lat: 13.9940, lng: 44.1820 },
+  { name: 'المجمع الحكومي — إب', short_name: 'المجمع الحكومي', lat: 13.9742, lng: 44.1805 },
+  { name: 'جولة الصباحي — إب', short_name: 'جولة الصباحي', lat: 13.9612, lng: 44.1818 },
+  { name: 'جولة الشهداء — إب', short_name: 'جولة الشهداء', lat: 13.9698, lng: 44.1862 },
+  { name: 'شارع الثلاثين — إب', short_name: 'شارع الثلاثين', lat: 13.9810, lng: 44.1670 }
 ];
+
+const sanitizeAddressText = (text) => {
+  if (!text) return '';
+  return String(text)
+    .replace(/-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/g, '')
+    .replace(/\s*—\s*،/g, '،')
+    .replace(/—\s*—/g, '—')
+    .replace(/،\s*،/g, '،')
+    .replace(/^[\s—،,-]+|[\s—،,-]+$/g, '')
+    .trim();
+};
+
+const isVagueOrCoordinate = (text) => {
+  if (!text) return true;
+  const s = sanitizeAddressText(text);
+  if (s.length < 2) return true;
+  if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(s)) return true;
+  if (s.includes('موقع محدد') || s.includes('غير محدد')) return true;
+  return false;
+};
 
 const firstNonEmpty = (values) => {
   for (const v of values) {
@@ -199,28 +230,34 @@ router.get(
     const phoResult = extractFromPhoton(phoRaw);
 
     let chosen = null;
-    if (nomResult && nomResult.hasPoi) {
+    if (nomResult && nomResult.hasPoi && !isVagueOrCoordinate(nomResult.address)) {
       chosen = nomResult;
-    } else if (phoResult && phoResult.hasPoi && !nomResult?.hasPoi) {
+    } else if (phoResult && phoResult.hasPoi && !isVagueOrCoordinate(phoResult.address)) {
       chosen = phoResult;
-    } else if (nomResult) {
+    } else if (nomResult && !isVagueOrCoordinate(nomResult.address)) {
       chosen = nomResult;
-    } else if (phoResult) {
+    } else if (phoResult && !isVagueOrCoordinate(phoResult.address)) {
       chosen = phoResult;
     } else {
       chosen = nearestIbbAreaName(lat, lng);
     }
 
+    const cleanAddress = sanitizeAddressText(chosen.address);
+    const cleanShort = sanitizeAddressText(chosen.short_name) || cleanAddress;
+    const finalChosen = isVagueOrCoordinate(cleanAddress)
+      ? nearestIbbAreaName(lat, lng)
+      : { address: cleanAddress, short_name: cleanShort };
+
     if (reverseCache.size >= MAX_CACHE_SIZE) {
       const firstKey = reverseCache.keys().next().value;
       if (firstKey) reverseCache.delete(firstKey);
     }
-    reverseCache.set(cacheKey, chosen);
+    reverseCache.set(cacheKey, finalChosen);
 
     return res.status(200).json({
       success: true,
-      address: chosen.address,
-      short_name: chosen.short_name
+      address: finalChosen.address,
+      short_name: finalChosen.short_name
     });
   })
 );
@@ -283,6 +320,23 @@ router.get(
         longitude: Number(row.longitude),
         city: row.city || 'Ibb'
       });
+    }
+
+    const qLower = q.toLowerCase();
+    for (const area of IBB_DISTRICTS_FALLBACK) {
+      if (
+        area.name.toLowerCase().includes(qLower) ||
+        area.short_name.toLowerCase().includes(qLower)
+      ) {
+        addItem({
+          location_id: 0,
+          title: area.short_name,
+          address_text: area.name,
+          latitude: area.lat,
+          longitude: area.lng,
+          city: 'Ibb'
+        });
+      }
     }
 
     if (Array.isArray(nomRaw)) {

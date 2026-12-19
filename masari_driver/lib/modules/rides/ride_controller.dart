@@ -416,6 +416,35 @@ class RideController extends GetxController {
       } catch (_) {}
     };
 
+    _socketService.onRideUpdated = (data) {
+      try {
+        final updated = ActiveRideModel.fromJson(data);
+        if (activeRide.value?.rideId != updated.rideId) return;
+        activeRide.value = updated;
+        Get.snackbar(
+          'تم تعديل مسار الرحلة',
+          'الوجهة الجديدة: ${updated.dropoffAddress} • الأجرة: ${updated.estimatedFare.toStringAsFixed(0)} ر.ي',
+          snackPosition: SnackPosition.TOP,
+          backgroundColor: const Color(0xFF0F766E),
+          colorText: Colors.white,
+          margin: const EdgeInsets.all(14),
+          duration: const Duration(seconds: 5),
+        );
+      } catch (_) {}
+    };
+
+    _socketService.onRideCancelled = (data) {
+      try {
+        final updated = ActiveRideModel.fromJson(data);
+        if (activeRide.value?.rideId != updated.rideId) return;
+        unawaited(
+          _handleRideCancelled(
+            message: 'قام الراكب بإلغاء الرحلة، عادت حالتك إلى متصل',
+          ),
+        );
+      } catch (_) {}
+    };
+
     _socketService.onDriverNearPickup = (data) {
       final meters = (data['distance_meters'] ?? 0).toString();
       final rideId = data['ride_id']?.toString() ?? '0';
