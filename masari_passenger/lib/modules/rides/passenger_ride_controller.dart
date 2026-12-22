@@ -16,6 +16,12 @@ import '../home/screens/passenger_home_screen.dart';
 import '../ratings/screens/rate_driver_screen.dart';
 import 'screens/passenger_active_ride_screen.dart';
 
+/// حالات تحديد المسار على الخريطة
+/// - pickup: المؤشر المركزي الأخضر لتحديد نقطة الانطلاق
+/// - dropoff: المؤشر المركزي البرتقالي لتحديد الوجهة
+/// - locked: المسار مكتمل (دبوسان + خط) ولا يتغير شيء إلا بالتعديل
+enum SelectionMode { pickup, dropoff, locked }
+
 /// وحدة التحكم بحجز الرحلات، التسعير المسبق، والتتبع اللحظي للعميل
 class PassengerRideController extends GetxController {
   static const double defaultIbbLat = 13.9667;
@@ -88,8 +94,31 @@ class PassengerRideController extends GetxController {
     }
   }
 
-  /// وضع النقر على الخريطة: 'pickup' أو 'dropoff'
-  final RxString selectionMode = 'dropoff'.obs;
+  /// وضع تحديد المسار الحالي
+  final Rx<SelectionMode> selectionMode = SelectionMode.pickup.obs;
+
+  bool get isRouteLocked => selectionMode.value == SelectionMode.locked;
+  bool get hasDropoff => dropoffLat.value != null && dropoffLng.value != null;
+
+  /// الوضع التالي بعد تثبيت الانطلاق: الوجهة، أو الاكتمال إن كانت الوجهة محددة مسبقاً
+  void _afterPickupFixed() {
+    selectionMode.value =
+        hasDropoff ? SelectionMode.locked : SelectionMode.dropoff;
+  }
+
+  /// الدخول في وضع تعديل نقطة محددة (من زر تعديل أو بطاقة الانطلاق/الوجهة)
+  void startEditing(SelectionMode mode) {
+    selectionMode.value = mode;
+    if (mode == SelectionMode.pickup) {
+      focusLat.value = pickupLat.value;
+      focusLng.value = pickupLng.value;
+      cameraRecenterTrigger.value += 1;
+    } else if (mode == SelectionMode.dropoff && hasDropoff) {
+      focusLat.value = dropoffLat.value!;
+      focusLng.value = dropoffLng.value!;
+      cameraRecenterTrigger.value += 1;
+    }
+  }
 
   // فئات المركبات والتسعير وخيارات الطلب
   final RxList<VehicleCategoryModel> categories = <VehicleCategoryModel>[
@@ -231,8 +260,13 @@ class PassengerRideController extends GetxController {
 
   /// تبديل وضع التحديد على الخريطة بين نقطة الانطلاق والوجهة بضغطة واحدة
   void toggleSelectionMode() {
-    selectionMode.value =
-        selectionMode.value == 'pickup' ? 'dropoff' : 'pickup';
+    switch (selectionMode.value) {
+      case SelectionMode.pickup:
+        startEditing(SelectionMode.dropoff);
+      case SelectionMode.dropoff:
+      case SelectionMode.locked:
+        startEditing(SelectionMode.pickup);
+    }
   }
 
   /// تبديل (Swap) نقطة الانطلاق مع الوجهة وإعادة حساب التسعيرة تلقائياً
@@ -271,7 +305,8 @@ class PassengerRideController extends GetxController {
     ReferenceLocationModel loc, {
     String? targetMode,
   }) async {
-    final mode = targetMode ?? selectionMode.value;
+    final mode = targetMode ??
+        (selectionMode.value == SelectionMode.pickup ? 'pickup' : 'dropoff');
     final validDbId = loc.locationId > 0 ? loc.locationId : null;
     final displayLabel =
         loc.addressText.trim().isNotEmpty ? loc.addressText : loc.title;
@@ -284,6 +319,7 @@ class PassengerRideController extends GetxController {
       pickupLocationId.value = validDbId;
       isPickupManuallySet.value = true;
       pickupNeedsConfirmation.value = false;
+      _afterPickupFixed();
     } else {
       _dropoffRevision++;
       isResolvingDropoff.value = false;
@@ -291,6 +327,7 @@ class PassengerRideController extends GetxController {
       dropoffLng.value = loc.longitude;
       dropoffAddress.value = displayLabel;
       dropoffLocationId.value = validDbId;
+      selectionMode.value = SelectionMode.locked;
     }
     focusLat.value = loc.latitude;
     focusLng.value = loc.longitude;
@@ -376,6 +413,9 @@ class PassengerRideController extends GetxController {
     focusLng.value = resolvedLng;
     cameraRecenterTrigger.value += 1;
 
+    // زر GPS اليدوي يُعدّ تثبيتاً صريحاً لنقطة الانطلاق
+    if (forceManual) _afterPickupFixed();
+
     isResolvingPickup.value = true;
     pickupAddress.value = 'جاري تحديد اسم المعلم...';
     final quote = estimateFare();
@@ -385,10 +425,14 @@ class PassengerRideController extends GetxController {
         resolvedLng,
       );
       if (!isClosed && revision == _pickupRevision) {
-        pickupAddress.value = gpsAvailable ? resolvedAddr : 'حدد نقطة الانطلاق يدويًا (GPS غير متاح)';
+        pickupAddress.value = gpsAvailable
+            ? resolvedAddr
+            : 'حدد نقطة الانطلاق يدويًا (GPS غير متاح)';
       }
     } finally {
-      if (!isClosed && revision == _pickupRevision) isResolvingPickup.value = false;
+      if (!isClosed && revision == _pickupRevision) {
+        isResolvingPickup.value = false;
+      }
     }
     await quote;
   }
@@ -403,6 +447,9 @@ class PassengerRideController extends GetxController {
     pickupLat.value = cleanLat;
     pickupLng.value = cleanLng;
     pickupLocationId.value = null;
+    // التبديل التلقائي إلى وضع الوجهة (أو الاكتمال إن كانت الوجهة محددة)
+    _afterPickupFixed();
+
     isResolvingPickup.value = true;
     pickupAddress.value = 'جاري تحديد اسم المعلم...';
     final quote = estimateFare();
@@ -417,7 +464,9 @@ class PassengerRideController extends GetxController {
         pickupAddress.value = realName;
       }
     } finally {
-      if (!isClosed && revision == _pickupRevision) isResolvingPickup.value = false;
+      if (!isClosed && revision == _pickupRevision) {
+        isResolvingPickup.value = false;
+      }
     }
     await quote;
   }
@@ -430,10 +479,13 @@ class PassengerRideController extends GetxController {
     dropoffLat.value = cleanLat;
     dropoffLng.value = cleanLng;
     dropoffLocationId.value = null;
+
+    // تثبيت الوجهة يُكمل المسار ويُخفي المؤشر المركزي
+    selectionMode.value = SelectionMode.locked;
+
     isResolvingDropoff.value = true;
     dropoffAddress.value = 'جاري تحديد اسم المعلم...';
     final quote = estimateFare();
-
     try {
       final realName =
           await ReverseGeocodingService.fetchRealAddress(cleanLat, cleanLng);
@@ -444,17 +496,62 @@ class PassengerRideController extends GetxController {
         dropoffAddress.value = realName;
       }
     } finally {
-      if (!isClosed && revision == _dropoffRevision) isResolvingDropoff.value = false;
+      if (!isClosed && revision == _dropoffRevision) {
+        isResolvingDropoff.value = false;
+      }
     }
     await quote;
   }
 
-  /// النقر على الخريطة لتحديد نقطة الانطلاق أو الوجهة
+  /// جلب الاسم الحقيقي لنقطة الانطلاق فقط (لا يكتب أبداً في حقل الوجهة)
+  Future<void> fetchPickupAddress(double lat, double lng) async {
+    final revision = _pickupRevision;
+    isResolvingPickup.value = true;
+    pickupAddress.value = 'جاري تحديد اسم المعلم...';
+    try {
+      final realName = await ReverseGeocodingService.fetchRealAddress(lat, lng);
+      if (!isClosed &&
+          revision == _pickupRevision &&
+          pickupLat.value == lat &&
+          pickupLng.value == lng) {
+        pickupAddress.value = realName;
+      }
+    } finally {
+      if (!isClosed && revision == _pickupRevision) {
+        isResolvingPickup.value = false;
+      }
+    }
+  }
+
+  /// جلب الاسم الحقيقي للوجهة فقط (لا يكتب أبداً في حقل الانطلاق)
+  Future<void> fetchDropoffAddress(double lat, double lng) async {
+    final revision = _dropoffRevision;
+    isResolvingDropoff.value = true;
+    dropoffAddress.value = 'جاري تحديد اسم المعلم...';
+    try {
+      final realName = await ReverseGeocodingService.fetchRealAddress(lat, lng);
+      if (!isClosed &&
+          revision == _dropoffRevision &&
+          dropoffLat.value == lat &&
+          dropoffLng.value == lng) {
+        dropoffAddress.value = realName;
+      }
+    } finally {
+      if (!isClosed && revision == _dropoffRevision) {
+        isResolvingDropoff.value = false;
+      }
+    }
+  }
+
+  /// النقر على الخريطة: يُطبَّق فقط في وضعي الانطلاق والوجهة، ويُتجاهل بعد اكتمال المسار
   Future<void> onMapTapped(double lat, double lng) async {
-    if (selectionMode.value == 'pickup') {
-      await updatePickupCoords(lat, lng);
-    } else {
-      await updateDropoffCoords(lat, lng);
+    switch (selectionMode.value) {
+      case SelectionMode.pickup:
+        await updatePickupCoords(lat, lng);
+      case SelectionMode.dropoff:
+        await updateDropoffCoords(lat, lng);
+      case SelectionMode.locked:
+        return;
     }
   }
 
@@ -648,13 +745,12 @@ class PassengerRideController extends GetxController {
         Get.offAll(() => const PassengerHomeScreen());
         return;
       }
-      await _dioClient.patch(
-        ApiEndpoints.rideStatus(ride.rideId),
+      await _dioClient.put(
+        ApiEndpoints.cancelRide(ride.rideId),
         data: {
           'ride_status': RideStatusEnum.cancelled,
-          'cancellation_reason': reason.trim().isNotEmpty
-              ? reason.trim()
-              : 'إلغاء من قِبل العميل',
+          'cancellation_reason':
+              reason.trim().isNotEmpty ? reason.trim() : 'إلغاء من قِبل العميل',
         },
       );
       _resetLiveTrackingState();
@@ -668,6 +764,57 @@ class PassengerRideController extends GetxController {
       _showError(DioClient.extractErrorMessage(error));
     } finally {
       isCancelling.value = false;
+    }
+  }
+
+  /// تعديل الوجهة أو نقطة الالتقاء لرحلة نشطة وإعادة حساب الأجرة لحظياً
+  final RxBool isUpdatingDestination = false.obs;
+
+  Future<bool> updateActiveRideDestination({
+    double? newPickupLat,
+    double? newPickupLng,
+    String? newPickupAddress,
+    double? newDropoffLat,
+    double? newDropoffLng,
+    String? newDropoffAddress,
+  }) async {
+    final ride = activeRide.value;
+    if (ride == null || isUpdatingDestination.value) return false;
+    isUpdatingDestination.value = true;
+    try {
+      final payload = <String, dynamic>{};
+      if (newPickupLat != null && newPickupLng != null) {
+        payload['pickup_latitude'] = newPickupLat;
+        payload['pickup_longitude'] = newPickupLng;
+        if (newPickupAddress != null && newPickupAddress.trim().isNotEmpty) {
+          payload['pickup_address'] = newPickupAddress.trim();
+        }
+      }
+      if (newDropoffLat != null && newDropoffLng != null) {
+        payload['dropoff_latitude'] = newDropoffLat;
+        payload['dropoff_longitude'] = newDropoffLng;
+        if (newDropoffAddress != null && newDropoffAddress.trim().isNotEmpty) {
+          payload['dropoff_address'] = newDropoffAddress.trim();
+        }
+      }
+
+      final res = await _dioClient.put(
+        ApiEndpoints.updateRideDestination(ride.rideId),
+        data: payload,
+      );
+      final body = res.data as Map<String, dynamic>;
+      if (body['data'] is Map<String, dynamic>) {
+        activeRide.value = PassengerActiveRideModel.fromJson(
+          body['data'] as Map<String, dynamic>,
+        );
+      }
+      _showInfo('تم تحديث المسار والأجرة التقديرية وإشعار السائق فوراً');
+      return true;
+    } catch (error) {
+      _showError(DioClient.extractErrorMessage(error));
+      return false;
+    } finally {
+      isUpdatingDestination.value = false;
     }
   }
 

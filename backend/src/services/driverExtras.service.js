@@ -292,6 +292,24 @@ const listUserNotifications = async (userId) => {
   return { unread_count: unreadCount, items };
 };
 
+const deleteNotification = async (userId, notificationId) => {
+  const { rows } = await db.query(
+    `
+    DELETE FROM notifications
+    WHERE notification_id = $1
+      AND user_id = $2
+    RETURNING notification_id
+    `,
+    [Number(notificationId), Number(userId)]
+  );
+
+  if (rows.length === 0) {
+    throw new AppError('الإشعار غير موجود', 404, 'NOTIFICATION_NOT_FOUND');
+  }
+
+  return { notification_id: Number(rows[0].notification_id), deleted: true };
+};
+
 /**
  * 4. الشكاوى والدعم الفني من جدول complaints
  */
@@ -575,6 +593,7 @@ module.exports = {
   transferChangeToPassengerWallet,
   getDriverRatings,
   listUserNotifications,
+  deleteNotification,
   listUserComplaints,
   listOnlineDriversLocations,
   getPassengerWalletSummary,

@@ -144,6 +144,34 @@ const adminForceCancelRide = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * 8-ب. PUT /api/v1/rides/:id/cancel
+ */
+const cancelActiveRide = asyncHandler(async (req, res) => {
+  const ride = await rideService.cancelActiveRide(req.user, Number(req.params.id), req.body || {});
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'تم إلغاء الرحلة بنجاح',
+    data: ride
+  });
+});
+
+/**
+ * 8-ج. PUT /api/v1/rides/:id/update-destination
+ */
+const updateRideDestination = asyncHandler(async (req, res) => {
+  const ride = await rideService.updateRideDestination(
+    req.user,
+    Number(req.params.id),
+    req.body || {}
+  );
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'تم تحديث مسار الرحلة والأجرة التقديرية بنجاح',
+    data: ride
+  });
+});
+
 module.exports = {
   createRideRequest,
   getMyActiveRideRequest,
@@ -153,6 +181,8 @@ module.exports = {
   listMyRides,
   getRideDetails,
   updateRideStatus,
+  cancelActiveRide,
+  updateRideDestination,
   adminListRides,
   adminForceCancelRide
 };

@@ -88,6 +88,22 @@ rideOperationsRouter.patch(
   rideController.updateRideStatus
 );
 
+// إلغاء رحلة نشطة مع بث حدث ride_cancelled فوراً (توافق مع تطبيق الجوال)
+rideOperationsRouter.put(
+  '/rides/:id/cancel',
+  authenticate,
+  validate(validateRideIdParam),
+  rideController.cancelActiveRide
+);
+
+// تعديل مسار/وجهة الرحلة النشطة وإعادة احتساب الأجرة التقديرية
+rideOperationsRouter.put(
+  '/rides/:id/update-destination',
+  authenticate,
+  validate(validateRideIdParam),
+  rideController.updateRideDestination
+);
+
 // ============================================================================
 // 2. مسارات مراقبة وإدارة الرحلات للإدارة (/api/v1/admin/*)
 // ============================================================================

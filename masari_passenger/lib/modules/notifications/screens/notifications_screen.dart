@@ -76,6 +76,40 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
+  Future<void> _deleteNotification(Map<String, dynamic> item) async {
+    final id =
+        int.tryParse((item['notification_id'] ?? item['id'] ?? '').toString());
+    if (id == null) return;
+    try {
+      await _dio.delete(ApiEndpoints.notificationDelete(id));
+      if (!mounted) return;
+      setState(() {
+        _items.removeWhere(
+          (e) =>
+              int.tryParse((e['notification_id'] ?? e['id'] ?? '').toString()) ==
+              id,
+        );
+      });
+      Get.snackbar(
+        'تم الحذف',
+        'تم حذف الإشعار بنجاح',
+        snackPosition: SnackPosition.TOP,
+        backgroundColor: const Color(0xFF0F766E),
+        colorText: Colors.white,
+        margin: const EdgeInsets.all(14),
+      );
+    } catch (e) {
+      Get.snackbar(
+        'تنبيه',
+        DioClient.extractErrorMessage(e),
+        snackPosition: SnackPosition.TOP,
+        backgroundColor: const Color(0xFFDC2626),
+        colorText: Colors.white,
+        margin: const EdgeInsets.all(14),
+      );
+    }
+  }
+
   Future<void> _markAllAsRead() async {
     if (_isMarkingAll || _items.every((e) => e['is_read'] == true)) return;
     setState(() => _isMarkingAll = true);
@@ -271,11 +305,26 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                               Container(
                                                 width: 8,
                                                 height: 8,
+                                                margin: const EdgeInsets.only(
+                                                    left: 6),
                                                 decoration: const BoxDecoration(
                                                   color: Color(0xFF0F766E),
                                                   shape: BoxShape.circle,
                                                 ),
                                               ),
+                                            IconButton(
+                                              tooltip: 'حذف الإشعار',
+                                              onPressed: () =>
+                                                  _deleteNotification(item),
+                                              icon: const Icon(
+                                                Icons.delete_outline_rounded,
+                                                size: 19,
+                                                color: Color(0xFF94A3B8),
+                                              ),
+                                              constraints:
+                                                  const BoxConstraints(),
+                                              padding: const EdgeInsets.all(4),
+                                            ),
                                           ],
                                         ),
                                         if (body.isNotEmpty) ...[

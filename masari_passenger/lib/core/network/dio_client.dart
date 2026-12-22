@@ -72,6 +72,14 @@ class DioClient {
   }) =>
       _dio.patch(path, data: data, queryParameters: queryParameters, options: options);
 
+  Future<Response<dynamic>> delete(
+    String path, {
+    dynamic data,
+    Map<String, dynamic>? queryParameters,
+    Options? options,
+  }) =>
+      _dio.delete(path, data: data, queryParameters: queryParameters, options: options);
+
   static String extractErrorMessage(Object error) {
     if (error is DioException) {
       final responseData = error.response?.data;

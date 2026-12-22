@@ -29,6 +29,7 @@ class ApiEndpoints {
   static const String refresh = '/auth/refresh';
   static const String logout = '/auth/logout';
   static const String authMe = '/auth/me';
+  static const String changePassword = '/auth/password';
 
   // الملف الشخصي، المحفظة، الولاء، والتقييمات
   static const String userProfile = '/users/profile';
@@ -54,12 +55,16 @@ class ApiEndpoints {
   static const String rideHistory = '/rides/history';
   static String rideById(int rideId) => '/rides/$rideId';
   static String rideStatus(int rideId) => '/rides/$rideId/status';
+  static String cancelRide(int rideId) => '/rides/$rideId/cancel';
+  static String updateRideDestination(int rideId) =>
+      '/rides/$rideId/update-destination';
   static String rateRide(int rideId) => '/rides/$rideId/ratings';
 
   // الإشعارات والشكاوى والطوارئ والمفقودات والاستغاثة
   static const String notifications = '/notifications';
   static const String notificationsReadAll = '/notifications/read-all';
   static String notificationRead(int id) => '/notifications/$id/read';
+  static String notificationDelete(int id) => '/notifications/$id';
   static const String complaints = '/complaints';
   static const String emergencyContacts = '/emergency-contacts';
   static const String lostItems = '/lost-items';

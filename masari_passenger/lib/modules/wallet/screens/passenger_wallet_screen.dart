@@ -122,10 +122,25 @@ class _PassengerWalletScreenState extends State<PassengerWalletScreen> {
                       ),
                       const SizedBox(height: 18),
                       if (_wallet!.availableRewards.isNotEmpty) ...[
+                        const Row(
+                          children: [
+                            Icon(Icons.stars_rounded,
+                                color: Color(0xFFD97706), size: 20),
+                            SizedBox(width: 6),
+                            Text(
+                              'مكافآت نقاط الولاء المتاحة',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
                         const Text(
-                          'مكافآت الولاء المتاحة (loyalty_rewards)',
+                          'استبدل نقاطك بخصومات ومشاوير مجانية فور وصولك للحد المطلوب',
                           style: TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.bold),
+                            fontSize: 12,
+                            color: Color(0xFF64748B),
+                          ),
                         ),
                         const SizedBox(height: 10),
                         ..._wallet!.availableRewards.map((reward) {

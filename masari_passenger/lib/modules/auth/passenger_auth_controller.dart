@@ -20,6 +20,7 @@ class PassengerAuthController extends GetxController {
   final Rxn<PassengerUserModel> currentUser = Rxn<PassengerUserModel>();
   final RxBool isLoading = false.obs;
   final RxBool isSavingProfile = false.obs;
+  final RxBool isChangingPassword = false.obs;
 
   Future<void> checkInitialSession() async {
     final prefs = await SharedPreferences.getInstance();
@@ -177,6 +178,30 @@ class PassengerAuthController extends GetxController {
       return false;
     } finally {
       isSavingProfile.value = false;
+    }
+  }
+
+  Future<bool> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    if (isChangingPassword.value) return false;
+    isChangingPassword.value = true;
+    try {
+      await _dioClient.patch(
+        ApiEndpoints.changePassword,
+        data: {
+          'current_password': currentPassword,
+          'new_password': newPassword,
+        },
+      );
+      _showSuccess('تم تغيير كلمة المرور بنجاح');
+      return true;
+    } catch (error) {
+      _showError(DioClient.extractErrorMessage(error));
+      return false;
+    } finally {
+      isChangingPassword.value = false;
     }
   }
 

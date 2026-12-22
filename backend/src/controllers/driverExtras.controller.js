@@ -41,6 +41,15 @@ const listNotifications = asyncHandler(async (req, res) => {
   });
 });
 
+const deleteNotification = asyncHandler(async (req, res) => {
+  const data = await driverExtrasService.deleteNotification(req.user.userId, req.params.id);
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'تم حذف الإشعار بنجاح',
+    data
+  });
+});
+
 const listComplaints = asyncHandler(async (req, res) => {
   const items = await driverExtrasService.listUserComplaints(req.user.userId);
   return sendSuccess(res, {
@@ -94,6 +103,7 @@ module.exports = {
   transferChangeToPassenger,
   getMyRatings,
   listNotifications,
+  deleteNotification,
   listComplaints,
   listOnlineDriversLocations,
   getPassengerWallet,
