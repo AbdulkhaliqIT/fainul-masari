@@ -1,12 +1,29 @@
 const db = require('../config/db');
-const { calculateHaversineDistanceKm, estimateDurationMinutes } = require('../utils/geo');
+const { calculateRawHaversineDistanceKm, estimateDurationMinutes } = require('../utils/geo');
 const { NOTIFICATION_TYPE, RIDE_STATUS } = require('../constants/enums');
 
 const PROXIMITY_THRESHOLD_METERS = 200;
 const ARRIVAL_NEARBY_THRESHOLD_METERS = 50;
 
-// منع تكرار نفس تنبيه الاقتراب لنفس الرحلة والمرحلة (rideId:pickup أو rideId:dropoff)
-const dispatchedProximityAlerts = new Set();
+// Lock the ride while checking and recording the alert, so a reconnect or
+// server restart cannot deliver the same notification a second time.
+const saveAlertOnce = async (ride, eventName, sql, params) => {
+  try {
+    return await db.withTransaction(async client => {
+      const { rows } = await client.query(
+        'SELECT ride_status FROM rides WHERE ride_id = $1 FOR UPDATE', [ride.ride_id]);
+      if (rows[0]?.ride_status !== ride.ride_status) return false;
+      const existing = await client.query(
+        "SELECT 1 FROM notifications WHERE ride_id = $1 AND data->>'event' = $2 LIMIT 1",
+        [ride.ride_id, eventName]);
+      if (existing.rowCount > 0) return false;
+      await client.query(sql, params);
+      return true;
+    });
+  } catch (_) {
+    return false;
+  }
+};
 
 /**
  * حساب المسافة الحقيقية (Haversine) بين السائق ونقطة الانطلاق/الوجهة وإطلاق تنبيه الاقتراب التلقائي
@@ -42,7 +59,7 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
   const targetLat = Number(isDropoffStage ? ride.dropoff_latitude : ride.pickup_latitude);
   const targetLng = Number(isDropoffStage ? ride.dropoff_longitude : ride.pickup_longitude);
 
-  const distanceKm = calculateHaversineDistanceKm(driverLat, driverLng, targetLat, targetLng);
+  const distanceKm = calculateRawHaversineDistanceKm(driverLat, driverLng, targetLat, targetLng);
   const distanceMeters = Math.round(distanceKm * 1000);
   const effectiveSpeed = Number.isFinite(speedKmh) && speedKmh >= 5 ? speedKmh : 30;
   const etaMinutes = estimateDurationMinutes(distanceKm, effectiveSpeed);
@@ -51,12 +68,9 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
     (ride.ride_status === RIDE_STATUS.ACCEPTED && distanceMeters <= PROXIMITY_THRESHOLD_METERS) ||
     (ride.ride_status === RIDE_STATUS.IN_PROGRESS && distanceMeters <= PROXIMITY_THRESHOLD_METERS);
 
-  const alertKey = `${ride.ride_id}:${targetType}`;
   let alertDispatched = false;
 
-  if (shouldAlert && !dispatchedProximityAlerts.has(alertKey)) {
-    dispatchedProximityAlerts.add(alertKey);
-    alertDispatched = true;
+  if (shouldAlert) {
 
     const eventName = isDropoffStage ? 'driver_near_dropoff' : 'driver_near_pickup';
     const driverMessage = isDropoffStage
@@ -81,18 +95,7 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
       timestamp: new Date().toISOString()
     };
 
-    if (io) {
-      io.to(`ride_${ride.ride_id}`)
-        .to(`ride:${ride.ride_id}`)
-        .to(`user:${ride.passenger_id}`)
-        .to(`user:${ride.driver_id}`)
-        .to('admin:live-map')
-        .emit(eventName, payload);
-    }
-
-    // تسجيل الإشعار في جدول notifications للراكب والسائق
-    try {
-      await db.query(
+    alertDispatched = await saveAlertOnce(ride, eventName,
         `
         INSERT INTO notifications (user_id, ride_id, title, message, notification_type, data)
         VALUES
@@ -114,19 +117,21 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
           })
         ]
       );
-    } catch (_) {
-      // لا نعطل بث الموقع في حال فشل إدراج الإشعار
+    if (io && alertDispatched) {
+      io.to(`ride_${ride.ride_id}`)
+        .to(`ride:${ride.ride_id}`)
+        .to(`user:${ride.passenger_id}`)
+        .to(`user:${ride.driver_id}`)
+        .to('admin:live-map')
+        .emit(eventName, payload);
     }
   }
 
   // تنبيه الوصول الفوري عند اقتراب السائق أقل من 50 متراً من نقطة انطلاق العميل
-  const arrivalKey = `${ride.ride_id}:arrived_50m`;
   if (
     isPickupStage &&
-    distanceMeters <= ARRIVAL_NEARBY_THRESHOLD_METERS &&
-    !dispatchedProximityAlerts.has(arrivalKey)
+    distanceMeters <= ARRIVAL_NEARBY_THRESHOLD_METERS
   ) {
-    dispatchedProximityAlerts.add(arrivalKey);
     const arrivalPayload = {
       ride_id: Number(ride.ride_id),
       driver_id: Number(ride.driver_id),
@@ -136,14 +141,7 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
       message: 'السائق وصل إلى موقعك تقريباً (أقل من 50 متراً)!',
       timestamp: new Date().toISOString()
     };
-    if (io) {
-      io.to(`ride_${ride.ride_id}`)
-        .to(`ride:${ride.ride_id}`)
-        .to(`user:${ride.passenger_id}`)
-        .emit('driver_arrived_nearby', arrivalPayload);
-    }
-    try {
-      await db.query(
+    const arrivalDispatched = await saveAlertOnce(ride, 'driver_arrived_nearby',
         `
         INSERT INTO notifications (user_id, ride_id, title, message, notification_type, data)
         VALUES ($1, $2, $3, $4, $5, $6::jsonb)
@@ -157,7 +155,12 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
           JSON.stringify({ event: 'driver_arrived_nearby', distance_meters: distanceMeters })
         ]
       );
-    } catch (_) {}
+    if (io && arrivalDispatched) {
+      io.to(`ride_${ride.ride_id}`)
+        .to(`ride:${ride.ride_id}`)
+        .to(`user:${ride.passenger_id}`)
+        .emit('driver_arrived_nearby', arrivalPayload);
+    }
   }
 
   return {
@@ -171,12 +174,7 @@ const evaluateRideProximity = async (io, ride, driverLat, driverLng, speedKmh = 
   };
 };
 
-const clearProximityCache = () => {
-  dispatchedProximityAlerts.clear();
-};
-
 module.exports = {
   PROXIMITY_THRESHOLD_METERS,
-  evaluateRideProximity,
-  clearProximityCache
+  evaluateRideProximity
 };

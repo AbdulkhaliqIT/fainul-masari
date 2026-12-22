@@ -117,6 +117,9 @@ const initSocketServer = (httpServer) => {
     if (socket.user.permissions.includes(PERMISSIONS.SOS_MANAGE)) {
       socket.join('admin:sos');
     }
+    if (socket.user.permissions.includes(PERMISSIONS.DRIVERS_VIEW)) {
+      socket.join('admin:drivers');
+    }
     registerRideHandlers(io, socket);
     registerTrackingHandlers(io, socket);
   });

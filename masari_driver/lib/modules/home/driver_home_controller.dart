@@ -164,7 +164,7 @@ class DriverHomeController extends GetxController {
           : null;
 
       // 1. البث المباشر عبر Socket.IO أولاً لتفادي أخطاء/تأخير HTTP
-      final sentViaSocket = _socketService.sendDriverLocation(
+      final sentViaSocket = !manual && _socketService.sendDriverLocation(
         rideId: activeRideId,
         latitude: currentLat.value,
         longitude: currentLng.value,
@@ -173,7 +173,7 @@ class DriverHomeController extends GetxController {
       );
 
       // 2. احتياطي HTTP عند انقطاع Socket أو عند الإرسال اليدوي
-      if (!sentViaSocket || manual) {
+      if (!sentViaSocket) {
         await _dioClient.put(
           ApiEndpoints.driverLocation,
           data: {

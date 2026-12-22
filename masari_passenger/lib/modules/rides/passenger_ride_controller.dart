@@ -32,6 +32,7 @@ class PassengerRideController extends GetxController {
   final RxString pickupAddress = 'جاري تحديد اسم المعلم...'.obs;
   final RxnInt pickupLocationId = RxnInt();
   final RxBool isPickupManuallySet = false.obs;
+  final RxBool pickupNeedsConfirmation = false.obs;
   final RxBool isResolvingPickup = false.obs;
   final RxBool isResolvingDropoff = false.obs;
   final RxInt cameraRecenterTrigger = 0.obs;
@@ -67,8 +68,10 @@ class PassengerRideController extends GetxController {
   Future<void> searchIbbPlaces(String query) async {
     searchQuery.value = query;
     final trimmed = query.trim();
+    final revision = ++_searchRevision;
+    searchResults.clear();
     if (trimmed.isEmpty) {
-      searchResults.clear();
+      isSearchingPlaces.value = false;
       return;
     }
     isSearchingPlaces.value = true;
@@ -77,11 +80,11 @@ class PassengerRideController extends GetxController {
         trimmed,
         extraLocations: referenceLocations.toList(),
       );
-      if (searchQuery.value.trim() == trimmed) {
+      if (!isClosed && revision == _searchRevision && searchQuery.value.trim() == trimmed) {
         searchResults.assignAll(results);
       }
     } finally {
-      isSearchingPlaces.value = false;
+      if (!isClosed && revision == _searchRevision) isSearchingPlaces.value = false;
     }
   }
 
@@ -147,6 +150,9 @@ class PassengerRideController extends GetxController {
   int _estimateRevision = 0;
   int _pickupRevision = 0;
   int _dropoffRevision = 0;
+  int _searchRevision = 0;
+  int _rideStateRevision = 0;
+  DateTime? _lastDriverLocationTime;
 
   @override
   void onInit() {
@@ -158,6 +164,7 @@ class PassengerRideController extends GetxController {
   @override
   void onClose() {
     _driversTimer?.cancel();
+    _socketService.clearActiveRideRoom();
     super.onClose();
   }
 
@@ -170,6 +177,7 @@ class PassengerRideController extends GetxController {
       detectCurrentLocationAsPickup(),
       checkActiveRide(navigateIfFound: true),
     ]);
+    if (isClosed) return;
 
     _driversTimer = Timer.periodic(const Duration(seconds: 12), (_) {
       unawaited(fetchOnlineDrivers());
@@ -229,6 +237,7 @@ class PassengerRideController extends GetxController {
 
   /// تبديل (Swap) نقطة الانطلاق مع الوجهة وإعادة حساب التسعيرة تلقائياً
   Future<void> swapPickupAndDropoff() async {
+    if (isResolvingPickup.value || isResolvingDropoff.value) return;
     if (dropoffLat.value == null || dropoffLng.value == null) {
       _showInfo('يرجى تحديد الوجهة أولاً قبل التبديل');
       return;
@@ -243,6 +252,7 @@ class PassengerRideController extends GetxController {
     pickupAddress.value = dropoffAddress.value;
     pickupLocationId.value = dropoffLocationId.value;
     isPickupManuallySet.value = true;
+    pickupNeedsConfirmation.value = false;
 
     dropoffLat.value = oldPickupLat;
     dropoffLng.value = oldPickupLng;
@@ -267,13 +277,16 @@ class PassengerRideController extends GetxController {
         loc.addressText.trim().isNotEmpty ? loc.addressText : loc.title;
     if (mode == 'pickup') {
       _pickupRevision++;
+      isResolvingPickup.value = false;
       pickupLat.value = loc.latitude;
       pickupLng.value = loc.longitude;
       pickupAddress.value = displayLabel;
       pickupLocationId.value = validDbId;
       isPickupManuallySet.value = true;
+      pickupNeedsConfirmation.value = false;
     } else {
       _dropoffRevision++;
+      isResolvingDropoff.value = false;
       dropoffLat.value = loc.latitude;
       dropoffLng.value = loc.longitude;
       dropoffAddress.value = displayLabel;
@@ -283,6 +296,8 @@ class PassengerRideController extends GetxController {
     focusLng.value = loc.longitude;
     cameraRecenterTrigger.value += 1;
     searchQuery.value = '';
+    _searchRevision++;
+    isSearchingPlaces.value = false;
     searchResults.clear();
 
     if (dropoffLat.value != null && dropoffLng.value != null) {
@@ -311,7 +326,7 @@ class PassengerRideController extends GetxController {
 
   /// تحديد نقطة الانطلاق تلقائياً عبر GPS (لا يُعيد تعيينها إذا اختارها العميل يدوياً إلا عند الضغط على زر GPS)
   Future<void> detectCurrentLocationAsPickup({bool forceManual = false}) async {
-    if (!forceManual && isPickupManuallySet.value) {
+    if (isClosed || (!forceManual && isPickupManuallySet.value)) {
       return;
     }
     if (forceManual) {
@@ -321,6 +336,7 @@ class PassengerRideController extends GetxController {
     final revision = ++_pickupRevision;
     double resolvedLat = defaultIbbLat;
     double resolvedLng = defaultIbbLng;
+    bool gpsAvailable = false;
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
       if (enabled) {
@@ -339,6 +355,7 @@ class PassengerRideController extends GetxController {
           if (_isInsideYemen(pos.latitude, pos.longitude)) {
             resolvedLat = double.parse(pos.latitude.toStringAsFixed(6));
             resolvedLng = double.parse(pos.longitude.toStringAsFixed(6));
+            gpsAvailable = true;
           }
         }
       }
@@ -347,12 +364,13 @@ class PassengerRideController extends GetxController {
     }
 
     // حماية إضافية: إذا قام العميل بتحديد الانطلاق يدوياً أثناء انتظار GPS لا نستبدله
-    if (!forceManual && isPickupManuallySet.value) {
+    if (isClosed || revision != _pickupRevision || (!forceManual && isPickupManuallySet.value)) {
       return;
     }
 
     pickupLat.value = resolvedLat;
     pickupLng.value = resolvedLng;
+    pickupNeedsConfirmation.value = !gpsAvailable;
     pickupLocationId.value = null;
     focusLat.value = resolvedLat;
     focusLng.value = resolvedLng;
@@ -360,22 +378,19 @@ class PassengerRideController extends GetxController {
 
     isResolvingPickup.value = true;
     pickupAddress.value = 'جاري تحديد اسم المعلم...';
+    final quote = estimateFare();
     try {
       final resolvedAddr = await ReverseGeocodingService.fetchRealAddress(
         resolvedLat,
         resolvedLng,
       );
-      if (forceManual || !isPickupManuallySet.value) {
-        pickupAddress.value = resolvedAddr;
+      if (!isClosed && revision == _pickupRevision) {
+        pickupAddress.value = gpsAvailable ? resolvedAddr : 'حدد نقطة الانطلاق يدويًا (GPS غير متاح)';
       }
     } finally {
-      isResolvingPickup.value = false;
+      if (!isClosed && revision == _pickupRevision) isResolvingPickup.value = false;
     }
-
-      if (isClosed || revision != _pickupRevision) return;
-    if (dropoffLat.value != null && dropoffLng.value != null) {
-      await estimateFare();
-    }
+    await quote;
   }
 
   /// تحديث نقطة الانطلاق مباشرة عبر السيرفر (/api/v1/geo/reverse) عند النقر أو سحب الدبوس الأخضر
@@ -384,11 +399,13 @@ class PassengerRideController extends GetxController {
     final cleanLat = double.parse(lat.toStringAsFixed(6));
     final cleanLng = double.parse(lng.toStringAsFixed(6));
     isPickupManuallySet.value = true;
+    pickupNeedsConfirmation.value = false;
     pickupLat.value = cleanLat;
     pickupLng.value = cleanLng;
     pickupLocationId.value = null;
     isResolvingPickup.value = true;
     pickupAddress.value = 'جاري تحديد اسم المعلم...';
+    final quote = estimateFare();
 
     try {
       final realName =
@@ -400,12 +417,9 @@ class PassengerRideController extends GetxController {
         pickupAddress.value = realName;
       }
     } finally {
-      isResolvingPickup.value = false;
+      if (!isClosed && revision == _pickupRevision) isResolvingPickup.value = false;
     }
-
-    if (dropoffLat.value != null && dropoffLng.value != null) {
-      await estimateFare();
-    }
+    await quote;
   }
 
   /// تحديث الوجهة مباشرة عبر السيرفر (/api/v1/geo/reverse) عند النقر أو سحب الدبوس البرتقالي
@@ -418,6 +432,7 @@ class PassengerRideController extends GetxController {
     dropoffLocationId.value = null;
     isResolvingDropoff.value = true;
     dropoffAddress.value = 'جاري تحديد اسم المعلم...';
+    final quote = estimateFare();
 
     try {
       final realName =
@@ -429,10 +444,9 @@ class PassengerRideController extends GetxController {
         dropoffAddress.value = realName;
       }
     } finally {
-      isResolvingDropoff.value = false;
+      if (!isClosed && revision == _dropoffRevision) isResolvingDropoff.value = false;
     }
-
-    await estimateFare();
+    await quote;
   }
 
   /// النقر على الخريطة لتحديد نقطة الانطلاق أو الوجهة
@@ -504,6 +518,10 @@ class PassengerRideController extends GetxController {
 
   /// إنشاء طلب رحلة (فورية أو مجدولة) عبر POST /api/v1/ride-requests
   Future<void> confirmAndRequestRide() async {
+    if (pickupNeedsConfirmation.value) {
+      _showInfo('حدد موقع الانطلاق على الخريطة أو اختر معلمًا قبل الطلب');
+      return;
+    }
     if (dropoffLat.value == null || dropoffLng.value == null) {
       _showError('يرجى تحديد الوجهة على الخريطة أولاً');
       return;
@@ -549,12 +567,19 @@ class PassengerRideController extends GetxController {
       final req = PassengerRideRequestModel.fromJson(
         body['data'] as Map<String, dynamic>,
       );
-      pendingRequest.value = req;
-      activeRide.value = null;
+      if (isClosed) return;
+      _rideStateRevision++;
+      if (activeRide.value?.requestId != req.requestId) {
+        pendingRequest.value = req;
+      }
 
       _showSuccess('تم إرسال طلبك بنجاح! جارٍ البحث عن أقرب سائق متاح...');
       Get.to(() => const PassengerActiveRideScreen());
     } catch (error) {
+      if (isClosed) return;
+      // A response can be lost after PostgreSQL has committed the request.
+      await checkActiveRide(navigateIfFound: true);
+      if (pendingRequest.value != null || activeRide.value != null) return;
       _showError(DioClient.extractErrorMessage(error));
     } finally {
       isRequestingRide.value = false;
@@ -564,8 +589,10 @@ class PassengerRideController extends GetxController {
   Future<PassengerActiveRideModel?> checkActiveRide({
     bool navigateIfFound = false,
   }) async {
+    final revision = _rideStateRevision;
     try {
       final res = await _dioClient.get(ApiEndpoints.activeRide);
+      if (isClosed || revision != _rideStateRevision) return activeRide.value;
       final body = res.data as Map<String, dynamic>;
       final data = body['data'];
       if (data is Map<String, dynamic>) {
@@ -579,6 +606,23 @@ class PassengerRideController extends GetxController {
           }
           return ride;
         }
+      }
+      final response = await _dioClient.get(ApiEndpoints.activeRideRequest);
+      if (isClosed || revision != _rideStateRevision) return activeRide.value;
+      final requestData = (response.data as Map<String, dynamic>)['data'];
+      if (requestData is Map<String, dynamic>) {
+        final request = PassengerRideRequestModel.fromJson(requestData);
+        if (request.requestStatus == RideRequestStatusEnum.pending) {
+          activeRide.value = null;
+          pendingRequest.value = request;
+          if (navigateIfFound) Get.to(() => const PassengerActiveRideScreen());
+          return null;
+        }
+      }
+      if (requestData == null) {
+        activeRide.value = null;
+        pendingRequest.value = null;
+        _socketService.clearActiveRideRoom();
       }
     } catch (_) {}
     return null;
@@ -594,6 +638,7 @@ class PassengerRideController extends GetxController {
         await _dioClient.patch(
           ApiEndpoints.cancelRideRequest(pending.requestId),
         );
+        _rideStateRevision++;
         pendingRequest.value = null;
         _showInfo('تم إلغاء طلب الرحلة بنجاح');
         Get.offAll(() => const PassengerHomeScreen());
@@ -613,6 +658,7 @@ class PassengerRideController extends GetxController {
         },
       );
       _resetLiveTrackingState();
+      _rideStateRevision++;
       activeRide.value = null;
       pendingRequest.value = null;
       _socketService.clearActiveRideRoom();
@@ -668,6 +714,7 @@ class PassengerRideController extends GetxController {
   }
 
   void _resetLiveTrackingState() {
+    _lastDriverLocationTime = null;
     liveDriverLat.value = null;
     liveDriverLng.value = null;
     liveDriverHeading.value = 0.0;
@@ -681,6 +728,8 @@ class PassengerRideController extends GetxController {
     _socketService.onRideAccepted = (data) {
       try {
         final ride = PassengerActiveRideModel.fromJson(data);
+        if (isClosed || activeRide.value?.rideId == ride.rideId) return;
+        _rideStateRevision++;
         _resetLiveTrackingState();
         pendingRequest.value = null;
         activeRide.value = ride;
@@ -696,6 +745,7 @@ class PassengerRideController extends GetxController {
       try {
         final updated = PassengerActiveRideModel.fromJson(data);
         if (activeRide.value?.rideId != updated.rideId) return;
+        _rideStateRevision++;
 
         if (updated.rideStatus == RideStatusEnum.completed) {
           _resetLiveTrackingState();
@@ -726,6 +776,18 @@ class PassengerRideController extends GetxController {
     };
 
     _socketService.onDriverLocationUpdate = (data) {
+      final ride = activeRide.value;
+      if (isClosed || ride == null || data['ride_id'] != ride.rideId ||
+          data['driver_id'] != ride.driverId) {
+        return;
+      }
+      final timestamp = DateTime.tryParse(data['timestamp']?.toString() ?? '');
+      if (timestamp != null) {
+        if (_lastDriverLocationTime != null && !timestamp.isAfter(_lastDriverLocationTime!)) {
+          return;
+        }
+        _lastDriverLocationTime = timestamp;
+      }
       final lat = (data['lat'] is num) ? (data['lat'] as num).toDouble() : null;
       final lng = (data['lng'] is num) ? (data['lng'] as num).toDouble() : null;
       if (lat != null && lng != null) {
@@ -753,6 +815,7 @@ class PassengerRideController extends GetxController {
     };
 
     _socketService.onDriverArrivedNearby = (data) {
+      if (isClosed || data['ride_id'] != activeRide.value?.rideId) return;
       isDriverArrivedNearby.value = true;
       HapticFeedback.heavyImpact();
       final msg =
@@ -762,6 +825,7 @@ class PassengerRideController extends GetxController {
     };
 
     _socketService.onDriverNearPickup = (data) {
+      if (isClosed || data['ride_id'] != activeRide.value?.rideId) return;
       HapticFeedback.heavyImpact();
       final msg =
           (data['passenger_message'] ?? 'السائق قريب جداً من موقعك الآن')
@@ -770,6 +834,7 @@ class PassengerRideController extends GetxController {
     };
 
     _socketService.onDriverNearDropoff = (data) {
+      if (isClosed || data['ride_id'] != activeRide.value?.rideId) return;
       final msg = (data['passenger_message'] ?? 'أوشكت على الوصول إلى وجهتك')
           .toString();
       _showInfo(msg);

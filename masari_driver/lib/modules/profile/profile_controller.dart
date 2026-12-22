@@ -1,8 +1,12 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../core/constants/api_endpoints.dart';
 import '../../core/network/dio_client.dart';
+import '../../core/network/socket_service.dart';
 import '../../models/driver_extra_models.dart';
 import '../../models/vehicle_model.dart';
 import '../auth/auth_controller.dart';
@@ -18,6 +22,30 @@ class ProfileController extends GetxController {
   final RxBool isSavingProfile = false.obs;
   final RxBool isLoadingDocuments = false.obs;
   final RxBool isUploadingDocument = false.obs;
+  final RxBool profileLoaded = false.obs;
+  final RxString profileError = ''.obs;
+  final RxnString approvalReason = RxnString();
+  final RxDouble uploadProgress = 0.0.obs;
+  final List<Worker> _workers = [];
+  int _loadRevision = 0;
+
+  @override
+  void onInit() {
+    super.onInit();
+    final socket = SocketService();
+    _workers.add(ever(socket.onboardingRevision, (_) => fetchDocumentsAndVehicles()));
+    _workers.add(ever(socket.isConnected, (connected) {
+      if (connected == true) fetchDocumentsAndVehicles();
+    }));
+  }
+
+  @override
+  void onClose() {
+    for (final worker in _workers) {
+      worker.dispose();
+    }
+    super.onClose();
+  }
 
   /// تحديث البيانات الشخصية (users/profile) + بيانات الرخصة (drivers/me)
   Future<bool> updateDriverProfile({
@@ -61,15 +89,19 @@ class ProfileController extends GetxController {
 
   /// جلب وثائق السائق والمركبات المرتبطة
   Future<void> fetchDocumentsAndVehicles() async {
+    final revision = ++_loadRevision;
+    final userId = _authController.currentUser.value?.userId;
+    if (userId == null || isClosed) return;
     isLoadingDocuments.value = true;
+    profileError.value = '';
     try {
-      final results = await Future.wait([
-        _dioClient.get(ApiEndpoints.driverDocuments),
-        _dioClient.get(ApiEndpoints.driverVehicles),
-      ]);
-
-      final docsBody = results[0].data as Map<String, dynamic>;
-      final rawDocs = docsBody['data'] as List<dynamic>? ?? const [];
+      final response = await _dioClient.get(ApiEndpoints.driverMe);
+      if (isClosed || revision != _loadRevision ||
+          _authController.currentUser.value?.userId != userId) {
+        return;
+      }
+      final data = (response.data as Map<String, dynamic>)['data'] as Map<String, dynamic>;
+      final rawDocs = data['documents'] as List<dynamic>? ?? const [];
       documents.assignAll(
         rawDocs
             .whereType<Map<String, dynamic>>()
@@ -77,36 +109,42 @@ class ProfileController extends GetxController {
             .toList(),
       );
 
-      final vehBody = results[1].data as Map<String, dynamic>;
-      final rawVehs = vehBody['data'] as List<dynamic>? ?? const [];
+      final rawVehs = data['vehicles'] as List<dynamic>? ?? const [];
       vehicles.assignAll(
         rawVehs
             .whereType<Map<String, dynamic>>()
             .map(VehicleModel.fromJson)
             .toList(),
       );
+      approvalReason.value = data['approval_reason']?.toString();
+      profileLoaded.value = true;
     } catch (error) {
-      _showError(DioClient.extractErrorMessage(error));
+      if (!isClosed && revision == _loadRevision) {
+        profileError.value = DioClient.extractErrorMessage(error);
+      }
     } finally {
-      isLoadingDocuments.value = false;
+      if (!isClosed && revision == _loadRevision) isLoadingDocuments.value = false;
     }
   }
 
   /// رفع وثيقة جديدة إلى POST /api/v1/drivers/me/documents
   Future<bool> uploadDocument({
     required String documentType,
-    required String fileUrl,
+    required Uint8List fileBytes,
+    required String contentType,
     int? vehicleId,
     String? documentNumber,
     String? expiryDate,
   }) async {
     if (isUploadingDocument.value) return false;
     isUploadingDocument.value = true;
+    uploadProgress.value = 0;
 
     try {
       final payload = <String, dynamic>{
         'document_type': documentType,
-        'file_url': fileUrl.trim(),
+        'file_base64': base64Encode(fileBytes),
+        'content_type': contentType,
       };
       if (vehicleId != null) {
         payload['vehicle_id'] = vehicleId;
@@ -121,14 +159,26 @@ class ProfileController extends GetxController {
       final response = await _dioClient.post(
         ApiEndpoints.driverDocuments,
         data: payload,
+        onSendProgress: (sent, total) {
+          if (total > 0 && !isClosed) uploadProgress.value = sent / total;
+        },
       );
       final body = response.data as Map<String, dynamic>;
       final data = body['data'];
-      if (data is Map<String, dynamic>) {
-        documents.insert(0, DriverDocumentModel.fromJson(data));
-      } else {
-        await fetchDocumentsAndVehicles();
+      if (!isClosed && data is Map<String, dynamic>) {
+        final document = DriverDocumentModel.fromJson(data);
+        final index = documents.indexWhere((item) => item.documentId == document.documentId);
+        if (index == -1) {
+          documents.insert(0, document);
+        } else {
+          documents[index] = document;
+        }
+        if (document.verificationStatus == 'rejected') {
+          _showError('سبق رفض هذه النسخة من الوثيقة. اختر الملف المصحح ثم أعد الإرسال.');
+          return false;
+        }
       }
+      await fetchDocumentsAndVehicles();
 
       _showSuccess(
         (body['message'] ?? 'تم رفع الوثيقة بنجاح وهي قيد المراجعة').toString(),

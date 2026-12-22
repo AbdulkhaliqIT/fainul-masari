@@ -40,6 +40,11 @@ export function useResource(path) {
     window.addEventListener('masari:reconnected', reload);
     return () => window.removeEventListener('masari:reconnected', reload);
   }, [reload]);
+  useEffect(() => {
+    if (!/^\/admin\/(drivers|documents|vehicles)(?:[/?]|$)/.test(path || '')) return;
+    window.addEventListener('masari:onboarding', reload);
+    return () => window.removeEventListener('masari:onboarding', reload);
+  }, [path, reload]);
   return {...state, reload};
 }
 

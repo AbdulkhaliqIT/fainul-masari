@@ -12,9 +12,9 @@ const toRadians = (degrees) => (degrees * Math.PI) / 180;
  * @param {number} lon1 خط طول نقطة الانطلاق
  * @param {number} lat2 خط عرض نقطة الوصول
  * @param {number} lon2 خط طول نقطة الوصول
- * @returns {number} المسافة مقربة لرقمين عشريين (بحد أدنى 0.1 كم لتوافق قيد > 0 في ride_requests)
+ * @returns {number} المسافة الفعلية بالكيلومتر، دون حد أدنى أو تقريب
  */
-const calculateHaversineDistanceKm = (lat1, lon1, lat2, lon2) => {
+const calculateRawHaversineDistanceKm = (lat1, lon1, lat2, lon2) => {
   const coords = [lat1, lon1, lat2, lon2].map(Number);
   if (coords.some((val) => !Number.isFinite(val))) {
     throw new Error('الإحداثيات الجغرافية غير صالحة لحساب المسافة');
@@ -32,7 +32,12 @@ const calculateHaversineDistanceKm = (lat1, lon1, lat2, lon2) => {
       Math.sin(dLon / 2);
 
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  const rawKm = EARTH_RADIUS_KM * c;
+  return EARTH_RADIUS_KM * c;
+};
+
+// For fare estimates and ride_requests, keep the existing minimum and rounding.
+const calculateHaversineDistanceKm = (lat1, lon1, lat2, lon2) => {
+  const rawKm = calculateRawHaversineDistanceKm(lat1, lon1, lat2, lon2);
   const roundedKm = Math.round(rawKm * 100) / 100;
 
   return Math.max(0.1, roundedKm);
@@ -55,6 +60,7 @@ const estimateDurationMinutes = (distanceKm, avgSpeedKmh = 30) => {
 };
 
 module.exports = {
+  calculateRawHaversineDistanceKm,
   calculateHaversineDistanceKm,
   estimateDurationMinutes
 };

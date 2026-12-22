@@ -1,12 +1,13 @@
 const express = require('express');
 const db = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
-const { calculateHaversineDistanceKm } = require('../utils/geo');
+const { calculateRawHaversineDistanceKm } = require('../utils/geo');
 
 const router = express.Router();
 
 const reverseCache = new Map();
 const MAX_CACHE_SIZE = 500;
+const CACHE_TTL_MS = 60 * 60 * 1000;
 
 const IBB_DISTRICTS_FALLBACK = [
   { name: 'شارع الجامعة — إب', short_name: 'شارع الجامعة', lat: 13.9860, lng: 44.1715 },
@@ -144,14 +145,24 @@ const nearestIbbAreaName = (lat, lng) => {
   let best = IBB_DISTRICTS_FALLBACK[0];
   let bestDist = Infinity;
   for (const area of IBB_DISTRICTS_FALLBACK) {
-    const d = calculateHaversineDistanceKm(lat, lng, area.lat, area.lng);
+    const d = calculateRawHaversineDistanceKm(lat, lng, area.lat, area.lng);
     if (d < bestDist) {
       bestDist = d;
       best = area;
     }
   }
+  if (bestDist > 2) {
+    const coordinates = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    return { address: coordinates, short_name: coordinates };
+  }
   return { address: best.name, short_name: best.short_name };
 };
+
+const parseCoordinate = (raw) =>
+  typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+
+const isInsideYemen = (lat, lng) =>
+  Number.isFinite(lat) && Number.isFinite(lng) && lat >= 12 && lat <= 19.5 && lng >= 41.5 && lng <= 54.5;
 
 /**
  * GET /api/v1/geo/reverse?lat=...&lng=...
@@ -160,8 +171,8 @@ const nearestIbbAreaName = (lat, lng) => {
 router.get(
   '/reverse',
   asyncHandler(async (req, res) => {
-    const lat = Number(req.query.lat ?? req.query.latitude);
-    const lng = Number(req.query.lng ?? req.query.longitude);
+    const lat = parseCoordinate(req.query.lat ?? req.query.latitude);
+    const lng = parseCoordinate(req.query.lng ?? req.query.longitude);
 
     if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
       return res.status(400).json({
@@ -171,8 +182,8 @@ router.get(
     }
 
     const cacheKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
-    if (reverseCache.has(cacheKey)) {
-      const cached = reverseCache.get(cacheKey);
+    const cached = reverseCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
       return res.status(200).json({
         success: true,
         address: cached.address,
@@ -180,6 +191,7 @@ router.get(
         source: 'cache'
       });
     }
+    reverseCache.delete(cacheKey);
 
     const nominatimUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}&accept-language=ar&addressdetails=1&zoom=18`;
     const photonUrl = `https://photon.komoot.io/reverse?lon=${lng.toFixed(6)}&lat=${lat.toFixed(6)}`;
@@ -199,6 +211,7 @@ router.get(
     const phoResult = extractFromPhoton(phoRaw);
 
     let chosen = null;
+    let source = 'external';
     if (nomResult && nomResult.hasPoi) {
       chosen = nomResult;
     } else if (phoResult && phoResult.hasPoi && !nomResult?.hasPoi) {
@@ -208,19 +221,34 @@ router.get(
     } else if (phoResult) {
       chosen = phoResult;
     } else {
-      chosen = nearestIbbAreaName(lat, lng);
+      const { rows } = await db.query(`SELECT title, address_text, latitude, longitude
+        FROM locations WHERE is_active = TRUE
+        AND latitude BETWEEN $1 - 0.002 AND $1 + 0.002
+        AND longitude BETWEEN $2 - 0.002 AND $2 + 0.002`, [lat, lng]);
+      const nearby = rows.map(row => ({ row, distance: calculateRawHaversineDistanceKm(
+        lat, lng, Number(row.latitude), Number(row.longitude)) }))
+        .filter(item => item.distance <= 0.1)
+        .sort((a, b) => a.distance - b.distance)[0];
+      chosen = nearby
+        ? { address: nearby.row.address_text || nearby.row.title, short_name: nearby.row.title }
+        : nearestIbbAreaName(lat, lng);
+      source = nearby ? 'locations' : 'fallback';
     }
 
-    if (reverseCache.size >= MAX_CACHE_SIZE) {
-      const firstKey = reverseCache.keys().next().value;
-      if (firstKey) reverseCache.delete(firstKey);
+    // Outages must not permanently replace a real provider address with an approximation.
+    if (source === 'external') {
+      if (reverseCache.size >= MAX_CACHE_SIZE) {
+        const firstKey = reverseCache.keys().next().value;
+        if (firstKey) reverseCache.delete(firstKey);
+      }
+      reverseCache.set(cacheKey, { ...chosen, expiresAt: Date.now() + CACHE_TTL_MS });
     }
-    reverseCache.set(cacheKey, chosen);
 
     return res.status(200).json({
       success: true,
       address: chosen.address,
-      short_name: chosen.short_name
+      short_name: chosen.short_name,
+      source
     });
   })
 );
@@ -257,9 +285,10 @@ router.get(
           FROM locations
           WHERE is_active = TRUE
             AND (title ILIKE $1 OR address_text ILIKE $1)
+          ORDER BY CASE WHEN title ILIKE $2 THEN 0 WHEN title ILIKE $1 THEN 1 ELSE 2 END, location_id
           LIMIT 5
           `,
-          [`%${q}%`]
+          [`%${q}%`, q]
         )
         .catch(() => ({ rows: [] }))
     ]);
@@ -268,7 +297,8 @@ router.get(
     const seen = new Set();
 
     const addItem = (item) => {
-      const key = `${String(item.title).toLowerCase()}-${Number(item.latitude).toFixed(3)}`;
+      if (!isInsideYemen(item.latitude, item.longitude)) return;
+      const key = `${String(item.title).toLowerCase()}-${Number(item.latitude).toFixed(3)}-${Number(item.longitude).toFixed(3)}`;
       if (seen.has(key)) return;
       seen.add(key);
       items.push(item);
@@ -283,6 +313,13 @@ router.get(
         longitude: Number(row.longitude),
         city: row.city || 'Ibb'
       });
+    }
+
+    for (const area of IBB_DISTRICTS_FALLBACK) {
+      if (!area.name.toLowerCase().includes(q.toLowerCase())) continue;
+      if (items.some(item => item.title === area.short_name)) continue;
+      addItem({ location_id: 0, title: area.short_name, address_text: area.name,
+        latitude: area.lat, longitude: area.lng, city: 'Ibb' });
     }
 
     if (Array.isArray(nomRaw)) {
@@ -325,7 +362,8 @@ router.get(
 
     return res.status(200).json({
       success: true,
-      data: items
+      data: items,
+      sources: { nominatim: Array.isArray(nomRaw), photon: Array.isArray(phoRaw?.features) }
     });
   })
 );

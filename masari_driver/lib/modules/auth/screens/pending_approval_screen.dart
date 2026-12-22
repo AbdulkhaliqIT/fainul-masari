@@ -1,292 +1,187 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
+import '../../../models/driver_extra_models.dart';
+import '../../../models/vehicle_model.dart';
+import '../../profile/profile_controller.dart';
+import '../../profile/screens/driver_documents_screen.dart';
+import '../../profile/screens/driver_profile_screen.dart';
+import '../../vehicles/screens/vehicles_screen.dart';
 import '../auth_controller.dart';
 
-class PendingApprovalScreen extends StatelessWidget {
+class PendingApprovalScreen extends StatefulWidget {
   const PendingApprovalScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final authController = Get.find<AuthController>();
-
-    return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
-      appBar: AppBar(
-        title: const Text('حالة اعتماد الحساب'),
-        centerTitle: true,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        automaticallyImplyLeading: false,
-      ),
-      body: SafeArea(
-        child: Obx(() {
-          final user = authController.currentUser.value;
-          final profile = user?.driverProfile;
-          final status = user?.approvalStatus ?? 'pending';
-          final visual = _statusVisual(status);
-
-          return Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.04),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        children: [
-                          Container(
-                            width: 88,
-                            height: 88,
-                            decoration: BoxDecoration(
-                              color: visual.bgColor,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              visual.icon,
-                              size: 46,
-                              color: visual.accentColor,
-                            ),
-                          ),
-                          const SizedBox(height: 18),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: visual.bgColor,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              visual.badgeText,
-                              style: TextStyle(
-                                color: visual.accentColor,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            visual.title,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 21,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF0F172A),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            visual.subtitle,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              height: 1.5,
-                              color: Color(0xFF64748B),
-                            ),
-                          ),
-                          const SizedBox(height: 22),
-                          const Divider(),
-                          const SizedBox(height: 14),
-                          _InfoRow(
-                            icon: Icons.person_outline_rounded,
-                            label: 'اسم السائق',
-                            value: user?.fullName ?? '-',
-                          ),
-                          const SizedBox(height: 10),
-                          _InfoRow(
-                            icon: Icons.credit_card_outlined,
-                            label: 'رقم رخصة القيادة',
-                            value: profile?.licenseNumber.isNotEmpty == true
-                                ? profile!.licenseNumber
-                                : '-',
-                          ),
-                          const SizedBox(height: 10),
-                          _InfoRow(
-                            icon: Icons.calendar_today_outlined,
-                            label: 'تاريخ انتهاء الرخصة',
-                            value: profile?.licenseExpiry.isNotEmpty == true
-                                ? profile!.licenseExpiry
-                                : '-',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-
-                    // زر تحديث الحالة (GET /api/v1/auth/me)
-                    FilledButton.icon(
-                      onPressed: authController.isRefreshingStatus.value
-                          ? null
-                          : () => authController.refreshDriverStatus(),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                      icon: authController.isRefreshingStatus.value
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Icon(Icons.refresh_rounded),
-                      label: const Text(
-                        'تحديث الحالة',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // زر تسجيل الخروج
-                    OutlinedButton.icon(
-                      onPressed: authController.isLoading.value
-                          ? null
-                          : () => authController.logout(),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(50),
-                        foregroundColor: const Color(0xFFDC2626),
-                        side: const BorderSide(color: Color(0xFFFCA5A5)),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                      icon: const Icon(Icons.logout_rounded),
-                      label: const Text(
-                        'تسجيل الخروج',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }),
-      ),
-    );
-  }
-
-  _ApprovalVisual _statusVisual(String status) {
-    switch (status) {
-      case 'rejected':
-        return const _ApprovalVisual(
-          badgeText: 'مرفوض (Rejected)',
-          title: 'تم رفض طلب الاعتماد',
-          subtitle:
-              'نأسف، لم يتم اعتماد حساب السائق الخاص بك. يرجى التواصل مع إدارة مساري لمعرفة السبب واستكمال المتطلبات.',
-          icon: Icons.cancel_outlined,
-          accentColor: Color(0xFFDC2626),
-          bgColor: Color(0xFFFEE2E2),
-        );
-      case 'suspended':
-        return const _ApprovalVisual(
-          badgeText: 'معلّق (Suspended)',
-          title: 'تم تعليق حساب السائق مؤقتاً',
-          subtitle:
-              'حسابك معلّق حالياً من قِبل الإدارة ولا يمكنك استقبال الرحلات. يرجى التواصل مع الدعم الفني لمراجعة حالة حسابك.',
-          icon: Icons.pause_circle_outline_rounded,
-          accentColor: Color(0xFFB45309),
-          bgColor: Color(0xFFFEF3C7),
-        );
-      case 'pending':
-      default:
-        return const _ApprovalVisual(
-          badgeText: 'قيد المراجعة (Pending)',
-          title: 'حسابك بانتظار اعتماد الإدارة',
-          subtitle:
-              'تم استلام بياناتك بنجاح ويقوم فريق مساري حالياً بمراجعة رخصة القيادة واعتماد الحساب. يمكنك الضغط على "تحديث الحالة" للتحقق في أي وقت.',
-          icon: Icons.hourglass_top_rounded,
-          accentColor: Color(0xFFD97706),
-          bgColor: Color(0xFFFEF3C7),
-        );
-    }
-  }
+  State<PendingApprovalScreen> createState() => _PendingApprovalScreenState();
 }
 
-class _ApprovalVisual {
-  final String badgeText;
-  final String title;
-  final String subtitle;
-  final IconData icon;
-  final Color accentColor;
-  final Color bgColor;
-
-  const _ApprovalVisual({
-    required this.badgeText,
-    required this.title,
-    required this.subtitle,
-    required this.icon,
-    required this.accentColor,
-    required this.bgColor,
-  });
-}
-
-class _InfoRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
-
-  const _InfoRow({
-    required this.icon,
-    required this.label,
-    required this.value,
-  });
+class _PendingApprovalScreenState extends State<PendingApprovalScreen> {
+  final _auth = Get.find<AuthController>();
+  late final ProfileController _profile;
 
   @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: const Color(0xFF64748B)),
-        const SizedBox(width: 10),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 13,
-            color: Color(0xFF64748B),
-          ),
-        ),
-        const Spacer(),
-        Flexible(
-          child: Text(
-            value,
-            textAlign: TextAlign.left,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF0F172A),
-            ),
-          ),
-        ),
-      ],
-    );
+  void initState() {
+    super.initState();
+    _profile = Get.put(ProfileController());
+    _profile.fetchDocumentsAndVehicles();
   }
+
+  Future<void> _open(Widget screen) async {
+    await Get.to(() => screen);
+    if (mounted) await _profile.fetchDocumentsAndVehicles();
+  }
+
+  Future<void> _refresh() async {
+    await _auth.refreshDriverStatus();
+    if (mounted) await _profile.fetchDocumentsAndVehicles();
+  }
+
+  DriverDocumentModel? _latest(String type, int? vehicleId) {
+    final matching = _profile.documents.where((d) =>
+        d.documentType == type && d.vehicleId == vehicleId);
+    DriverDocumentModel? latest;
+    for (final document in matching) {
+      if (latest == null || document.documentId > latest.documentId) latest = document;
+    }
+    return latest;
+  }
+
+  bool _submitted(DriverDocumentModel? document) {
+    if (document == null || document.verificationStatus == 'rejected') return false;
+    final expiry = DateTime.tryParse(document.expiryDate ?? '');
+    return expiry == null || !expiry.isBefore(DateTime.now());
+  }
+
+  String _documentState(DriverDocumentModel? document) {
+    if (document == null) return 'ناقص';
+    if (document.verificationStatus == 'rejected') return 'مرفوض';
+    if (!_submitted(document)) return 'منتهي الصلاحية';
+    return document.verificationStatus == 'approved' ? 'معتمد' : 'مقدم للمراجعة';
+  }
+
+  // All vehicle documents in the checklist must belong to the same vehicle.
+  VehicleModel? _reviewVehicle() {
+    VehicleModel? selected;
+    int best = -1;
+    for (final vehicle in _profile.vehicles) {
+      final score = (_submitted(_latest('car_registration', vehicle.vehicleId)) ? 1 : 0) +
+          (_submitted(_latest('insurance', vehicle.vehicleId)) ? 1 : 0);
+      if (selected == null || score > best ||
+          (score == best && vehicle.isActive && !selected.isActive)) {
+        selected = vehicle;
+        best = score;
+      }
+    }
+    return selected;
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: const Color(0xFFF8FAFC),
+    appBar: AppBar(
+      title: const Text('استكمال ملف السائق'),
+      centerTitle: true,
+      automaticallyImplyLeading: false,
+    ),
+    body: SafeArea(child: Obx(() {
+      final user = _auth.currentUser.value;
+      final state = user?.approvalStatus ?? 'pending';
+      final label = switch (state) {
+        'approved' => 'معتمد',
+        'rejected' => 'مرفوض',
+        'suspended' => 'معلّق',
+        _ => 'قيد المراجعة',
+      };
+      final personal = user?.driverProfile;
+      final personalReady = user != null && user.fullName.isNotEmpty && user.phone.isNotEmpty &&
+          user.email.isNotEmpty && personal != null && personal.licenseNumber.isNotEmpty &&
+          (DateTime.tryParse(personal.licenseExpiry)?.isAfter(DateTime.now()) ?? false);
+      final vehicle = _reviewVehicle();
+      final license = _latest('driving_license', null);
+      final identity = _latest('identity_card', null);
+      final registration = vehicle == null ? null : _latest('car_registration', vehicle.vehicleId);
+      final insurance = vehicle == null ? null : _latest('insurance', vehicle.vehicleId);
+      final items = <(String, bool, String)>[
+        ('البيانات الشخصية والرخصة', personalReady, personalReady ? 'مكتملة' : 'تحتاج استكمالًا'),
+        ('بيانات المركبة', vehicle != null, vehicle?.plateNumber ?? 'ناقص'),
+        ('رخصة القيادة', _submitted(license), _documentState(license)),
+        ('البطاقة الشخصية', _submitted(identity), _documentState(identity)),
+        ('استمارة المركبة', _submitted(registration), _documentState(registration)),
+        ('وثيقة التأمين', _submitted(insurance), _documentState(insurance)),
+      ];
+      final completed = items.where((item) => item.$2).length;
+      final rejected = [license, identity, registration, insurance]
+          .whereType<DriverDocumentModel>().where((doc) => doc.verificationStatus == 'rejected');
+      return Center(child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Card(child: Padding(padding: const EdgeInsets.all(18),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  const Icon(Icons.badge_outlined, size: 38, color: Color(0xFF0F766E)),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(user?.fullName ?? 'السائق', style: Theme.of(context).textTheme.titleLarge)),
+                  Chip(label: Text(label)),
+                ]),
+                const SizedBox(height: 8),
+                Text('حالة الحساب: ${user?.status == 'active' ? 'نشط' : user?.status ?? label} · اعتماد السائق: $label'),
+                const SizedBox(height: 8),
+                Text(state == 'rejected'
+                    ? 'راجع سبب القرار واستكمل البيانات أو أعد تقديم الوثائق المرفوضة.'
+                    : state == 'suspended'
+                      ? 'حالة العمل معلّقة. يمكنك مراجعة ملفك وقرار الإدارة.'
+                      : 'استكمل بياناتك ومركبتك ووثائقك لتتمكن الإدارة من مراجعة الملف. استقبال الرحلات يتطلب اعتماد حسابك وتفعيل مركبة.'),
+                if (_profile.approvalReason.value case final reason?)
+                  Padding(padding: const EdgeInsets.only(top: 8), child: Text('سبب قرار الإدارة: $reason')),
+              ]),
+            )),
+            const SizedBox(height: 12),
+            Card(child: Padding(padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text('اكتمال ملف المراجعة', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                if (_profile.isLoadingDocuments.value && !_profile.profileLoaded.value)
+                  const LinearProgressIndicator(),
+                if (_profile.profileError.value.isNotEmpty)
+                  Text('تعذر تحديث الملف: ${_profile.profileError.value}', style: const TextStyle(color: Colors.red)),
+                if (_profile.profileLoaded.value) ...[
+                  Text('$completed من ${items.length} عناصر مقدمة'),
+                  const SizedBox(height: 8), LinearProgressIndicator(value: completed / items.length),
+                  const SizedBox(height: 8),
+                  const Text('يُحسب من البيانات الشخصية، مركبة واحدة، ووثائق الرخصة والهوية والاستمارة والتأمين. التقديم يختلف عن اعتماد المدير.',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                  for (final item in items) ListTile(
+                    dense: true, contentPadding: EdgeInsets.zero,
+                    leading: Icon(item.$2 ? Icons.check_circle_outline : Icons.info_outline,
+                        color: item.$2 ? const Color(0xFF0F766E) : const Color(0xFFB45309)),
+                    title: Text(item.$1), trailing: Text(item.$3),
+                  ),
+                ],
+                if (rejected.isNotEmpty) ...[
+                  const Divider(),
+                  const Text('وثائق تحتاج إعادة تقديم', style: TextStyle(fontWeight: FontWeight.bold)),
+                  for (final doc in rejected)
+                    Text('وثيقة #${doc.documentId}: ${doc.rejectionReason ?? 'راجع قرار الإدارة'}',
+                        style: const TextStyle(color: Color(0xFFDC2626))),
+                  TextButton(onPressed: () => _open(const DriverDocumentsScreen()), child: const Text('إعادة تقديم الوثائق')),
+                ],
+              ]),
+            )),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(onPressed: () => _open(const DriverProfileScreen()),
+                icon: const Icon(Icons.person_outline), label: const Text('استكمال البيانات الشخصية')),
+            OutlinedButton.icon(onPressed: () => _open(const VehiclesScreen()),
+                icon: const Icon(Icons.directions_car_outlined), label: const Text('إدارة المركبات')),
+            FilledButton.icon(onPressed: () => _open(const DriverDocumentsScreen()),
+                icon: const Icon(Icons.upload_file), label: const Text('رفع الوثائق')),
+            OutlinedButton.icon(onPressed: _auth.isRefreshingStatus.value ? null : _refresh,
+                icon: const Icon(Icons.refresh), label: const Text('تحديث الحالة')),
+            TextButton.icon(onPressed: _auth.isLoading.value ? null : _auth.logout,
+                icon: const Icon(Icons.logout), label: const Text('تسجيل الخروج')),
+          ])),
+      ));
+    })),
+  );
 }

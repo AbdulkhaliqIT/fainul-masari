@@ -106,6 +106,7 @@ class VehiclesScreen extends StatelessWidget {
                 vehicle: vehicle,
                 isDefault: isDefault,
                 onSetDefault: () => controller.setDefaultVehicle(vehicle),
+                onEdit: () => _openAddVehicleSheet(context, controller, vehicle: vehicle),
               );
             },
           ),
@@ -116,8 +117,9 @@ class VehiclesScreen extends StatelessWidget {
 
   void _openAddVehicleSheet(
     BuildContext context,
-    VehicleController controller,
-  ) {
+    VehicleController controller, {
+    VehicleModel? vehicle,
+  }) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -125,7 +127,7 @@ class VehiclesScreen extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (_) => _AddVehicleBottomSheet(controller: controller),
+      builder: (_) => _AddVehicleBottomSheet(controller: controller, vehicle: vehicle),
     );
   }
 }
@@ -134,11 +136,13 @@ class _VehicleCard extends StatelessWidget {
   final VehicleModel vehicle;
   final bool isDefault;
   final VoidCallback onSetDefault;
+  final VoidCallback onEdit;
 
   const _VehicleCard({
     required this.vehicle,
     required this.isDefault,
     required this.onSetDefault,
+    required this.onEdit,
   });
 
   @override
@@ -146,7 +150,12 @@ class _VehicleCard extends StatelessWidget {
     final isActive = vehicle.isActive;
     final badgeBg = isActive ? const Color(0xFFD1FAE5) : const Color(0xFFFEF3C7);
     final badgeFg = isActive ? const Color(0xFF047857) : const Color(0xFFB45309);
-    final statusLabel = isActive ? 'مفعّلة (active)' : 'بانتظار التفعيل (inactive)';
+    final statusLabel = switch (vehicle.status) {
+      'active' => 'مفعّلة',
+      'under_maintenance' => 'تحت الصيانة',
+      'suspended' => 'موقوفة',
+      _ => 'غير مفعّلة',
+    };
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -245,6 +254,12 @@ class _VehicleCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: onEdit,
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('تعديل بيانات المركبة'),
+          ),
           if (vehicle.isActive) ...[
             const SizedBox(height: 12),
             Align(
@@ -313,8 +328,9 @@ class _DetailChip extends StatelessWidget {
 
 class _AddVehicleBottomSheet extends StatefulWidget {
   final VehicleController controller;
+  final VehicleModel? vehicle;
 
-  const _AddVehicleBottomSheet({required this.controller});
+  const _AddVehicleBottomSheet({required this.controller, this.vehicle});
 
   @override
   State<_AddVehicleBottomSheet> createState() => _AddVehicleBottomSheetState();
@@ -338,6 +354,16 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
     super.initState();
     final cats = widget.controller.categories;
     _selectedCategoryId = cats.isNotEmpty ? cats.first.categoryId : 1;
+    final vehicle = widget.vehicle;
+    if (vehicle != null) {
+      _selectedCategoryId = vehicle.categoryId;
+      _plateController.text = vehicle.plateNumber;
+      _makeController.text = vehicle.make;
+      _modelController.text = vehicle.model;
+      _yearController.text = vehicle.manufactureYear.toString();
+      _colorController.text = vehicle.color;
+      _capacityController.text = vehicle.capacity.toString();
+    }
   }
 
   @override
@@ -356,6 +382,7 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
     FocusScope.of(context).unfocus();
 
     final ok = await widget.controller.addVehicle(
+      vehicleId: widget.vehicle?.vehicleId,
       categoryId: _selectedCategoryId,
       plateNumber: _plateController.text,
       make: _makeController.text,
@@ -395,10 +422,10 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
                 ),
               ),
               const SizedBox(height: 14),
-              const Text(
-                'إضافة مركبة جديدة',
+              Text(
+                widget.vehicle == null ? 'إضافة مركبة جديدة' : 'تعديل بيانات المركبة',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 19,
                   fontWeight: FontWeight.bold,
                   color: Color(0xFF0F172A),
@@ -581,9 +608,9 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
                             color: Colors.white,
                           ),
                         )
-                      : const Text(
-                          'حفظ وإرسال المركبة',
-                          style: TextStyle(
+                      : Text(
+                          widget.vehicle == null ? 'حفظ وإرسال المركبة' : 'حفظ التعديلات',
+                          style: const TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,
                           ),

@@ -1,5 +1,5 @@
 const db = require('../config/db');
-const { calculateHaversineDistanceKm, estimateDurationMinutes } = require('../utils/geo');
+const { calculateRawHaversineDistanceKm, estimateDurationMinutes } = require('../utils/geo');
 const { PERMISSIONS } = require('../constants/permissions');
 const { evaluateRideProximity } = require('../services/proximity.service');
 
@@ -81,14 +81,22 @@ const registerTrackingHandlers = (io, socket) => {
         });
       }
 
-      const roomName = `ride_${ride.ride_id}`;
-      const legacyRoomName = `ride:${ride.ride_id}`;
+      if (!ACTIVE_RIDE_STATES.has(ride.ride_status)) {
+        return replyAck(ack, {
+          success: false,
+          error: { code: 'RIDE_NOT_ACTIVE', message: 'لا يمكن متابعة رحلة غير نشطة' }
+        });
+      }
+
+      const roomName = `ride:${ride.ride_id}`;
+      const aliasRoomName = `ride_${ride.ride_id}`;
       await socket.join(roomName);
-      await socket.join(legacyRoomName);
+      await socket.join(aliasRoomName);
 
       return replyAck(ack, {
         success: true,
         room: roomName,
+        rooms: [roomName, aliasRoomName],
         ride_id: Number(ride.ride_id),
         ride_status: ride.ride_status
       });
@@ -100,9 +108,24 @@ const registerTrackingHandlers = (io, socket) => {
     }
   });
 
+  socket.on('ride:leave', async (payload = {}, ack) => {
+    const rideId = Number(payload.rideId ?? payload.ride_id);
+    if (!Number.isInteger(rideId) || rideId <= 0) {
+      return replyAck(ack, { success: false, error: { code: 'INVALID_RIDE_ID' } });
+    }
+    await socket.leave(`ride:${rideId}`);
+    await socket.leave(`ride_${rideId}`);
+    return replyAck(ack, { success: true, ride_id: rideId });
+  });
+
   // 2. معالج موحد لاستقبال إحداثيات السائق عبر driver:location_update أو driver:location:send
   const handleDriverLocationUpdate = async (payload = {}, ack) => {
     try {
+      if (!socket.user.permissions.includes(PERMISSIONS.DRIVER_LOCATION_UPDATE)) {
+        return replyAck(ack, { success: false, error: {
+          code: 'FORBIDDEN_DRIVER', message: 'غير مصرح لك ببث موقع السائق'
+        } });
+      }
       const rideId = Number(payload.rideId ?? payload.ride_id);
       const lat = Number(payload.lat ?? payload.latitude);
       const lng = Number(payload.lng ?? payload.longitude);
@@ -136,23 +159,35 @@ const registerTrackingHandlers = (io, socket) => {
 
       // إذا لم يُرسل ride_id (السائق متصل فقط بدون رحلة)، نحدّث driver_realtime_locations مباشرة
       if (!Number.isInteger(rideId) || rideId <= 0) {
-        await db.query(
+        const { rows } = await db.query(
           `
           INSERT INTO driver_realtime_locations (
             driver_id, current_latitude, current_longitude, heading, updated_at
           )
-          VALUES ($1, $2, $3, $4, now())
+          SELECT user_id, $2, $3, $4, $5
+          FROM drivers WHERE user_id = $1 AND approval_status = 'approved'
           ON CONFLICT (driver_id) DO UPDATE
           SET current_latitude  = EXCLUDED.current_latitude,
               current_longitude = EXCLUDED.current_longitude,
               heading           = EXCLUDED.heading,
-              updated_at        = now()
+              updated_at        = EXCLUDED.updated_at
+          WHERE driver_realtime_locations.updated_at < EXCLUDED.updated_at
+          RETURNING updated_at
           `,
-          [socket.user.userId, lat, lng, heading]
+          [socket.user.userId, lat, lng, heading, observedAt]
         );
+        if (!rows.length) {
+          const { rows: drivers } = await db.query(
+            'SELECT 1 FROM drivers WHERE user_id = $1 AND approval_status = \'approved\'',
+            [socket.user.userId]
+          );
+          return replyAck(ack, { success: false, error: drivers.length
+            ? { code: 'STALE_LOCATION', message: 'موقع أقدم أو مكرر؛ احتُفظ بآخر موقع معروف' }
+            : { code: 'DRIVER_NOT_APPROVED', message: 'يتطلب بث الموقع اعتماد السائق' } });
+        }
         return replyAck(ack, {
           success: true,
-          data: { driver_id: socket.user.userId, lat, lng, heading, timestamp: new Date().toISOString() }
+          data: { driver_id: socket.user.userId, lat, lng, heading, timestamp: rows[0].updated_at }
         });
       }
 
@@ -187,7 +222,7 @@ const registerTrackingHandlers = (io, socket) => {
           ? Number(ride.dropoff_longitude)
           : Number(ride.pickup_longitude);
 
-      const remainingDistanceKm = calculateHaversineDistanceKm(lat, lng, targetLat, targetLng);
+      const remainingDistanceKm = calculateRawHaversineDistanceKm(lat, lng, targetLat, targetLng);
       const effectiveSpeedKmh = Number.isFinite(speed) && speed >= 5 ? speed : 30;
       const etaMinutes = estimateDurationMinutes(remainingDistanceKm, effectiveSpeedKmh);
       const shortLine = [

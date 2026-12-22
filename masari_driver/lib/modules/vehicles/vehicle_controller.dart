@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/api_endpoints.dart';
 import '../../core/network/dio_client.dart';
+import '../../core/network/socket_service.dart';
 import '../../models/vehicle_model.dart';
 
 /// وحدة التحكم بمركبات السائق وفئات المركبات والمركبة الافتراضية للعمل
@@ -11,6 +12,7 @@ class VehicleController extends GetxController {
   final DioClient _dioClient = DioClient();
 
   final RxList<VehicleModel> vehicles = <VehicleModel>[].obs;
+  final List<Worker> _workers = [];
   final RxList<VehicleCategoryModel> categories =
       <VehicleCategoryModel>[...VehicleCategoryModel.defaultCategories].obs;
 
@@ -51,6 +53,12 @@ class VehicleController extends GetxController {
   }
 
   Future<void> loadAll() async {
+    if (_workers.isEmpty) {
+      _workers.add(ever(SocketService().onboardingRevision, (_) => fetchMyVehicles()));
+      _workers.add(ever(SocketService().isConnected, (connected) {
+        if (connected == true) fetchMyVehicles();
+      }));
+    }
     await Future.wait([
       fetchMyVehicles(),
       fetchCategories(),
@@ -97,6 +105,7 @@ class VehicleController extends GetxController {
 
   /// إضافة مركبة جديدة عبر POST /api/v1/drivers/me/vehicles
   Future<bool> addVehicle({
+    int? vehicleId,
     required int categoryId,
     required String plateNumber,
     required String make,
@@ -109,9 +118,7 @@ class VehicleController extends GetxController {
     isSubmitting.value = true;
 
     try {
-      final response = await _dioClient.post(
-        ApiEndpoints.driverVehicles,
-        data: {
+      final payload = {
           'category_id': categoryId,
           'plate_number': plateNumber.trim(),
           'make': make.trim(),
@@ -119,19 +126,27 @@ class VehicleController extends GetxController {
           'manufacture_year': manufactureYear,
           'color': color.trim(),
           'capacity': capacity,
-        },
-      );
+      };
+      final response = vehicleId == null
+          ? await _dioClient.post(ApiEndpoints.driverVehicles, data: payload)
+          : await _dioClient.patch('${ApiEndpoints.driverVehicles}/$vehicleId', data: payload);
 
       final body = response.data as Map<String, dynamic>;
       final data = body['data'];
       if (data is Map<String, dynamic>) {
-        vehicles.add(VehicleModel.fromJson(data));
+        final vehicle = VehicleModel.fromJson(data);
+        final index = vehicles.indexWhere((item) => item.vehicleId == vehicle.vehicleId);
+        if (index == -1) {
+          vehicles.add(vehicle);
+        } else {
+          vehicles[index] = vehicle;
+        }
       } else {
         await fetchMyVehicles();
       }
 
       Get.snackbar(
-        'تم التسجيل',
+        vehicleId == null ? 'تم التسجيل' : 'تم التعديل',
         (body['message'] ?? 'تم تسجيل المركبة بنجاح وهي بانتظار التفعيل من الإدارة')
             .toString(),
         snackPosition: SnackPosition.TOP,
@@ -162,4 +177,12 @@ class VehicleController extends GetxController {
       icon: const Icon(Icons.error_outline, color: Colors.white),
     );
   }
+  @override
+  void onClose() {
+    for (final worker in _workers) {
+      worker.dispose();
+    }
+    super.onClose();
+  }
 }
+

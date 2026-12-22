@@ -66,5 +66,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>التقاط صورة لوثائق السائق والمركبة للمراجعة.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>اختيار صورة وثيقة السائق والمركبة للمراجعة.</string>
 </dict>
 </plist>

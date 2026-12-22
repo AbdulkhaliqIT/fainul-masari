@@ -73,6 +73,7 @@ class RideController extends GetxController {
   void onClose() {
     _availableRequestsTimer?.cancel();
     _stopActiveRideLocationBroadcast();
+    _socketService.clearActiveRideRoom();
     super.onClose();
   }
 
@@ -139,6 +140,9 @@ class RideController extends GetxController {
       if (ride != null) {
         _socketService.joinRideRoom(ride.rideId);
         _startActiveRideLocationBroadcast();
+      } else {
+        _socketService.clearActiveRideRoom();
+        _stopActiveRideLocationBroadcast();
       }
       rideRecoveryState.value = RideRecoveryState.ready;
       if (ride != null && navigateIfFound) {
@@ -241,6 +245,8 @@ class RideController extends GetxController {
       );
       Get.to(() => const ActiveRideScreen());
     } catch (error) {
+      final restored = await checkActiveRide(navigateIfFound: true);
+      if (restored != null || isClosed) return;
       _showErrorSnackbar(
         error is FormatException
             ? error.message
@@ -535,6 +541,7 @@ class RideController extends GetxController {
   Future<void> _handleRideCompleted(ActiveRideModel completedRide) async {
     _stopActiveRideLocationBroadcast();
     activeRide.value = null;
+    _socketService.clearActiveRideRoom();
 
     // تحديث إحصائيات السائق وحالته (total_completed_rides + online) من السيرفر
     await _authController.refreshDriverStatus(showFeedback: false);
@@ -626,6 +633,7 @@ class RideController extends GetxController {
   Future<void> _handleRideCancelled({required String message}) async {
     _stopActiveRideLocationBroadcast();
     activeRide.value = null;
+    _socketService.clearActiveRideRoom();
 
     await _authController.refreshDriverStatus(showFeedback: false);
     _socketService.joinDriversOnline();

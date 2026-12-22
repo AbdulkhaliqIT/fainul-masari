@@ -22,6 +22,11 @@ export function ConnectionProvider({children}) {
     socket?.on('connect',connected);
     socket?.on('disconnect',disconnected);
     socket?.on('connect_error',disconnected);
+    socket?.on('notification:new', notification => {
+      if (notification?.data?.kind === 'driver_onboarding') {
+        window.dispatchEvent(new CustomEvent('masari:onboarding', {detail:notification.data}));
+      }
+    });
     for (const [source,target] of [
       ['ride:location:update','masari:location:update'],
       ['driver:location:update','masari:location:update'],

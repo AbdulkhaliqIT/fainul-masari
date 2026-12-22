@@ -59,21 +59,53 @@ export function Users() {
 function DriverDetails({id}) {
   const resource = useResource(`/admin/drivers/${id}`), d = resource.data;
   const [selected,setSelected] = useState(null);
+  const act = useAction();
   const document = d?.documents?.find(item => item.document_id === selected);
+  const latest = (type, vehicleId = null) => d?.documents?.filter(item =>
+    item.document_type === type && (item.vehicle_id ?? null) === vehicleId
+  ).reduce((current, item) => !current || Number(item.document_id) > Number(current.document_id) ? item : current, null);
+  const documentState = item => item ? documentStatuses[item.verification_status] : 'لم تُرفع';
+  const vehicleStatuses = {active:'نشطة',inactive:'معطلة',under_maintenance:'صيانة',suspended:'موقوفة'};
   return <><Status resource={resource}/>{d && <div className="space-y-4">
-    <p><Private>{d.full_name}</Private></p>
+    <p className="font-bold"><Private>{d.full_name}</Private> · #{d.user_id}</p>
+    <p>الهاتف <Private>{d.phone}</Private> · البريد <Private>{d.email}</Private></p>
+    <p>تاريخ التسجيل {date(d.created_at)} · الحساب <Badge value={d.account_status}/></p>
     <p data-driver-approval={d.approval_status}>اعتماد حساب السائق · <Badge value={approvals[d.approval_status] || d.approval_status}/></p>
+    {d.approval_reason && <p>سبب القرار: {d.approval_reason}</p>}
+    {d.approved_at && <p>آخر قرار اعتماد: <Private>{d.approved_by_name}</Private> · {date(d.approved_at)}</p>}
     <p>التوفر للعمل · {availability[d.availability_status] || d.availability_status}</p>
     <p>الرخصة <Private>{d.license_number}</Private> — انتهاء {documentExpiry(d.license_expiry)}</p>
     {d.realtime_location && <p>آخر موقع معروف: ({d.realtime_location.current_latitude}, {d.realtime_location.current_longitude}) — {date(d.realtime_location.updated_at)}</p>}
-    <Table rows={d.vehicles} rowKey="vehicle_id" columns={[['المركبة','vehicle_id'],['اللوحة',v => <Private>{v.plate_number}</Private>],['الماركة','make'],['الحالة','status']]}/>
+    <div className="flex flex-wrap gap-2">
+      {Object.keys(approvals).filter(s => s !== 'pending' && s !== d.approval_status && can(s === 'suspended' ? 'drivers.suspend' : 'drivers.approve')).map(s => <Button key={s} onClick={() => act({title:`${approvals[s]} — سائق #${d.user_id}`,path:`/admin/drivers/${d.user_id}/approval`,body:{approval_status:s},fields:s === 'rejected' ? [note()] : [],refresh:resource.reload})}>{approvals[s]}</Button>)}
+    </div>
+    <h3 className="font-bold">اكتمال الوثائق الشخصية</h3>
+    <p>رخصة القيادة <Badge value={documentState(latest('driving_license'))}/> · الهوية <Badge value={documentState(latest('identity_card'))}/></p>
+    <h3 className="font-bold">المركبات والوثائق المرتبطة</h3>
+    <Table rows={d.vehicles} rowKey="vehicle_id" columns={[
+      ['المركبة','vehicle_id'],['اللوحة',v => <Private>{v.plate_number}</Private>],['الطراز',v => `${v.make} ${v.model} (${v.manufacture_year})`],
+      ['الفئة / اللون / السعة',v => `${v.category_name} / ${v.color} / ${v.capacity}`],['الحالة',v => <Badge value={vehicleStatuses[v.status] || v.status}/>],
+      ['الملكية',v => <Badge value={documentState(latest('car_registration',v.vehicle_id))}/>],['التأمين',v => <Badge value={documentState(latest('insurance',v.vehicle_id))}/>],
+      ['الإجراء',v => can('vehicles.manage') && <Button onClick={() => act({title:`حالة المركبة #${v.vehicle_id}`,path:`/admin/vehicles/${v.vehicle_id}/status`,refresh:resource.reload,fields:[select('status','الحالة',vehicleStatuses,{value:v.status})]})}>تغيير الحالة</Button>]
+    ]}/>
+    <h3 className="font-bold">جميع الوثائق وسجل إعادة التقديم</h3>
     <Table id="driver-profile-documents" rows={d.documents} rowKey="document_id" columns={[
       ['الوثيقة','document_id'],['النوع',item => documentTypes[item.document_type] || item.document_type],
+      ['المركبة',item => item.vehicle_id || 'شخصية'],['تاريخ الرفع',item => date(item.created_at)],
+      ['الانتهاء',item => documentExpiry(item.expiry_date)],
       ['حالة الوثيقة',item => <Badge value={documentStatuses[item.verification_status] || item.verification_status}/>],
       ['سبب الرفض','rejection_reason'],['المرفق',item => <Button data-action="open-document" aria-expanded={selected === item.document_id}
         onClick={() => setSelected(selected === item.document_id ? null : item.document_id)}>فتح الوثيقة</Button>]
     ]}/>
     {document && <DriverDocument key={document.document_id} record={document} driverName={d.full_name} onReviewed={resource.reload}/>}
+    <h3 className="font-bold">سجل قرارات الإدارة</h3>
+    <Table rows={d.audit_history} rowKey="log_id" columns={[
+      ['الوقت',a => date(a.created_at)],['المراجع',a => <Private>{a.admin_name}</Private>],
+      ['الإجراء','action_type'],['السجل',a => `${a.target_table} #${a.target_id}`],
+      ['الحالة السابقة',a => a.old_data?.verification_status || a.old_data?.approval_status || a.old_data?.status || '—'],
+      ['القرار',a => a.new_data?.verification_status || a.new_data?.approval_status || a.new_data?.status || '—'],
+      ['السبب',a => a.new_data?.rejection_reason || a.new_data?.reason || '—']
+    ]}/>
   </div>}</>;
 }
 function DriversTable() {

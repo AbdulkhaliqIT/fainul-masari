@@ -11,6 +11,8 @@ import '../../core/network/socket_service.dart';
 import '../../models/driver_user_model.dart';
 import '../home/screens/driver_home_screen.dart';
 import '../rides/ride_controller.dart';
+import '../profile/profile_controller.dart';
+import '../vehicles/vehicle_controller.dart';
 import 'screens/login_screen.dart';
 import 'screens/pending_approval_screen.dart';
 
@@ -21,6 +23,28 @@ class AuthController extends GetxController {
   final Rxn<DriverUserModel> currentUser = Rxn<DriverUserModel>();
   final RxBool isLoading = false.obs;
   final RxBool isRefreshingStatus = false.obs;
+  Worker? _connectionWorker;
+
+  @override
+  void onInit() {
+    super.onInit();
+    final socket = SocketService();
+    socket.onOnboardingNotification = (_) {
+      if (currentUser.value != null) refreshDriverStatus(showFeedback: false);
+    };
+    _connectionWorker = ever(socket.isConnected, (connected) {
+      if (connected == true && currentUser.value != null) {
+        refreshDriverStatus(showFeedback: false);
+      }
+    });
+  }
+
+  @override
+  void onClose() {
+    _connectionWorker?.dispose();
+    SocketService().onOnboardingNotification = null;
+    super.onClose();
+  }
 
   /// التحقق من وجود جلسة محفوظة عند تشغيل التطبيق وتوجيه السائق للشاشة المناسبة
   Future<void> checkInitialSession() async {
@@ -172,6 +196,7 @@ class AuthController extends GetxController {
     isRefreshingStatus.value = true;
 
     try {
+      final previousUser = currentUser.value;
       final updatedUser = await _fetchMeWithRefreshFallback();
       if (updatedUser == null) {
         final prefs = await SharedPreferences.getInstance();
@@ -187,14 +212,23 @@ class AuthController extends GetxController {
         return;
       }
 
+      if (currentUser.value?.userId != previousUser?.userId) return;
       currentUser.value = updatedUser;
       await _saveUserLocally(updatedUser);
 
-      if (updatedUser.approvalStatus == 'approved') {
+      if (updatedUser.approvalStatus == 'approved' &&
+          previousUser?.approvalStatus != 'approved') {
         if (showFeedback) {
           _showSuccessSnackbar('مبارك! تم اعتماد حسابك كسائق بنجاح.');
         }
         Get.offAll(() => const DriverHomeScreen());
+      } else if (updatedUser.approvalStatus != 'approved' &&
+          previousUser?.approvalStatus == 'approved') {
+        SocketService().leaveDriversOnline();
+        if (Get.isRegistered<RideController>()) {
+          Get.delete<RideController>(force: true);
+        }
+        Get.offAll(() => const PendingApprovalScreen());
       } else if (showFeedback) {
         final statusLabel = _approvalStatusArabic(updatedUser.approvalStatus);
         _showInfoSnackbar('حالة حسابك الحالية: $statusLabel');
@@ -295,6 +329,7 @@ class AuthController extends GetxController {
 
   /// التوجيه التلقائي حسب approval_status
   void _routeByApprovalStatus(DriverUserModel user) {
+    SocketService().connect();
     final status = user.approvalStatus;
     if (status == 'approved') {
       Get.offAll(() => const DriverHomeScreen());
@@ -339,11 +374,14 @@ class AuthController extends GetxController {
     await prefs.remove(StorageKeys.accessToken);
     await prefs.remove(StorageKeys.refreshToken);
     await prefs.remove(StorageKeys.userData);
+    await prefs.remove(StorageKeys.defaultVehicleId);
     currentUser.value = null;
     SocketService().disconnect();
     if (Get.isRegistered<RideController>()) {
       Get.delete<RideController>(force: true);
     }
+    if (Get.isRegistered<ProfileController>()) Get.delete<ProfileController>(force: true);
+    if (Get.isRegistered<VehicleController>()) Get.delete<VehicleController>(force: true);
   }
 
   String _approvalStatusArabic(String status) {

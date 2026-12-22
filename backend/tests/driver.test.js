@@ -584,4 +584,113 @@ describe('الدفعة الرابعة (Batch 4): إدارة السائقين و�
     assert.equal(profile.body.data.approval_status, DRIVER_APPROVAL.APPROVED);
     assert.equal(profile.body.data.documents.find(item => item.document_id === doc.document_id).file_url, doc.file_url);
   });
+
+  it('Phase 3: pending driver, concurrent uploads, review history, private notifications and eligibility', async () => {
+    const { initSocketServer, closeSocketServer } = require('../src/sockets');
+    const { io } = require('socket.io-client');
+    const call = (path, method, token, body) => requestJson('/api/v1' + path, {
+      method, headers: token ? { Authorization: `Bearer ${token}` } : {},
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const registered = await call('/auth/register/driver', 'POST', null, {
+      full_name: 'Phase Three Regression Driver', phone: '779930003',
+      email: 'phase3.regression@example.com', password: 'Password@123',
+      license_number: 'P3-REGRESSION-003', license_expiry: '2030-12-31'
+    });
+    assert.equal(registered.status, 201);
+    const driverId = registered.body.data.user.user_id;
+    const token = registered.body.data.tokens.access_token;
+    createdUserIds.push(driverId);
+    const [admin, other, viewer] = await Promise.all([
+      loginAs('admin@masari.ye'), loginAs('driver1@masari.ye'), loginAs('reports@masari.ye')
+    ]);
+    initSocketServer(server);
+    const sockets = [];
+    const events = new Map();
+    const connect = async (name, accessToken) => {
+      const socket = io(baseUrl, { auth: { token: accessToken }, transports: ['websocket'], forceNew: true });
+      sockets.push(socket);
+      events.set(name, []);
+      socket.on('notification:new', notice => events.get(name).push(notice));
+      await new Promise((resolve, reject) => {
+        socket.once('connect', resolve);
+        socket.once('connect_error', reject);
+      });
+    };
+    try {
+      await Promise.all([connect('driver', token), connect('admin', admin.token),
+        connect('other', other.token), connect('viewer', viewer.token)]);
+      const online = () => call('/drivers/me/availability', 'PATCH', token, { availability_status: 'online' });
+      assert.equal((await online()).status, 422);
+      assert.equal((await call('/ride-requests/available', 'GET', token)).status, 422);
+      const profile = await call('/drivers/me', 'GET', token);
+      assert.equal(profile.body.data.approval_status, 'pending');
+      const added = await call('/drivers/me/vehicles', 'POST', token, {
+        category_code: 'economy', plate_number: 'P3-REG-003', make: 'Toyota',
+        model: 'Yaris', manufacture_year: 2023, color: 'White', capacity: 4
+      });
+      assert.equal(added.status, 201);
+      const car = added.body.data;
+      assert.equal((await call(`/drivers/me/vehicles/${car.vehicle_id}`, 'PATCH', token, { color: 'Blue' })).status, 200);
+      assert.equal((await call(`/drivers/me/vehicles/${car.vehicle_id}`, 'PATCH', other.token, { color: 'Red' })).status, 403);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64');
+      const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\n%%EOF');
+      const identity = {document_type:'identity_card', document_number:'P3-ID', content_type:'image/png', file_base64:png.toString('base64')};
+      const license = {document_type:'driving_license', document_number:'P3-LIC', content_type:'application/pdf', file_base64:pdf.toString('base64')};
+      const upload = body => call('/drivers/me/documents', 'POST', token, body);
+      assert.equal((await upload({...identity, content_type:'application/pdf'})).status, 400);
+      const oversized = Buffer.alloc(4 * 1024 * 1024 + 1);
+      png.copy(oversized);
+      assert.equal((await upload({...identity, file_base64:oversized.toString('base64')})).status, 413);
+      const [first, duplicate] = await Promise.all([upload(identity),upload(identity)]);
+      assert.equal(first.status, 201);
+      assert.equal(duplicate.status, 201);
+      const identityId = first.body.data.document_id;
+      assert.equal(duplicate.body.data.document_id, identityId);
+      const second = await upload(license);
+      assert.equal(second.status, 201);
+      const licenseId = second.body.data.document_id;
+      const review = (id, status, reason) => call(`/admin/documents/${id}/review`, 'PATCH', admin.token,
+        {verification_status:status, ...(reason ? {rejection_reason:reason} : {})});
+      assert.equal((await review(identityId, 'approved')).status, 200);
+      assert.equal((await review(licenseId, 'rejected', 'Unreadable scan')).status, 200);
+      assert.equal((await upload(license)).body.data.document_id, licenseId);
+      const corrected = await upload({...license, content_type:'image/png', file_base64:png.toString('base64')});
+      assert.equal(corrected.status, 201);
+      const correctedId = corrected.body.data.document_id;
+      assert.notEqual(correctedId, licenseId);
+      assert.equal((await review(correctedId,'approved')).status, 200);
+      const attachment = await fetch(baseUrl + second.body.data.file_url, {headers:{Authorization:`Bearer ${admin.token}`}});
+      assert.equal(attachment.status, 200);
+      assert.deepEqual(Buffer.from(await attachment.arrayBuffer()), pdf);
+      for (const denied of [viewer.token, other.token, token]) {
+        assert.equal((await fetch(baseUrl + second.body.data.file_url, {headers:{Authorization:`Bearer ${denied}`}})).status, 403);
+      }
+      const ownProfile = (await call('/drivers/me','GET',token)).body.data;
+      assert.equal(ownProfile.documents.length,3);
+      assert.equal(ownProfile.documents.find(d => d.document_id === licenseId).rejection_reason,'Unreadable scan');
+      assert.equal(ownProfile.approval_status,'pending');
+      const approvalPath = `/admin/drivers/${driverId}/approval`;
+      assert.equal((await call(approvalPath,'PATCH',token,{approval_status:'approved'})).status,403);
+      assert.equal((await call(approvalPath,'PATCH',admin.token,{approval_status:'rejected',reason:'Correct the file'})).status,200);
+      assert.equal((await call('/drivers/me','GET',token)).body.data.approval_reason,'Correct the file');
+      assert.equal((await call(approvalPath,'PATCH',admin.token,{approval_status:'approved'})).status,200);
+      assert.equal((await online()).status,422);
+      assert.equal((await call(`/admin/vehicles/${car.vehicle_id}/status`,'PATCH',admin.token,{status:'active'})).status,200);
+      assert.equal((await online()).status,200);
+      const detail = (await call(`/admin/drivers/${driverId}`,'GET',admin.token)).body.data;
+      assert.equal(detail.vehicles[0].status,'active');
+      assert.ok(detail.audit_history.some(a => a.new_data?.rejection_reason === 'Unreadable scan'));
+      const notices = await db.query("SELECT data FROM notifications WHERE user_id=$1 AND data->>'kind'='driver_onboarding'",[driverId]);
+      assert.equal(notices.rows.filter(row => row.data.action === 'document_uploaded').length,3);
+      await new Promise(resolve => setTimeout(resolve,200));
+      assert.ok(events.get('driver').some(n => n.data.action === 'approval_changed' && n.data.approval_status === 'approved'));
+      assert.ok(events.get('admin').some(n => n.data.action === 'document_reviewed'));
+      assert.equal(events.get('other').length,0);
+      assert.equal(events.get('viewer').length,0);
+    } finally {
+      sockets.forEach(socket => socket.disconnect());
+      await closeSocketServer();
+    }
+  });
 });

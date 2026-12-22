@@ -47,6 +47,7 @@ class ApiEndpoints {
 
   // الرحلات وطلبات الرحلات والتقييم
   static const String createRideRequest = '/ride-requests';
+  static const String activeRideRequest = '/ride-requests/active';
   static String cancelRideRequest(int requestId) =>
       '/ride-requests/$requestId/cancel';
   static const String activeRide = '/rides/active';

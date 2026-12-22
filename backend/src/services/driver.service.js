@@ -5,12 +5,35 @@ const {
   DRIVER_APPROVAL,
   DRIVER_AVAILABILITY,
   VEHICLE_STATUS,
-  DOCUMENT_STATUS
+  DOCUMENT_STATUS,
+  NOTIFICATION_TYPE
 } = require('../constants/enums');
 const { rethrowDuplicateConstraint } = require('./auth.service');
 const { logAdminAction } = require('./audit.service');
 const { evaluateRideProximity } = require('./proximity.service');
 const { getIo } = require('../sockets');
+
+// The notification row is committed alongside the decision. The socket is
+// only a hint to reload the authoritative profile after the commit.
+const onboardingNotification = async (client, driverId, title, message, data) => {
+  const { rows } = await client.query(
+    `INSERT INTO notifications (user_id, title, message, notification_type, data)
+     VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING *`,
+    [driverId, title, message, NOTIFICATION_TYPE.SYSTEM_ALERT,
+      JSON.stringify({ kind: 'driver_onboarding', driver_id: Number(driverId), ...data })]
+  );
+  return rows[0];
+};
+
+const emitOnboarding = notification => {
+  if (!notification) return;
+  const io = getIo();
+  io?.to(`user:${notification.user_id}`).emit('notification:new', notification);
+  // Admins need a refresh hint, not a copy of the driver's private message.
+  io?.to('admin:drivers').emit('notification:new', {
+    data: notification.data
+  });
+};
 
 const formatVehicleRow = (row) => ({
   vehicle_id: Number(row.vehicle_id),
@@ -72,6 +95,10 @@ const getDriverDetailedProfile = async (driverId, executor = db) => {
       d.approved_by,
       ap.full_name AS approved_by_name,
       d.approved_at,
+      (SELECT a.new_data->>'reason' FROM admin_audit_logs a
+       WHERE a.target_table = 'drivers' AND a.target_id = d.user_id
+       AND a.action_type IN ('APPROVE_DRIVER','REJECT_DRIVER','SUSPEND_DRIVER')
+       ORDER BY a.log_id DESC LIMIT 1) AS approval_reason,
       d.created_at,
       d.updated_at,
       loc.current_latitude,
@@ -162,6 +189,7 @@ const getDriverDetailedProfile = async (driverId, executor = db) => {
     approved_by: row.approved_by !== null ? Number(row.approved_by) : null,
     approved_by_name: row.approved_by_name || null,
     approved_at: row.approved_at,
+    approval_reason: row.approval_reason || null,
     created_at: row.created_at,
     updated_at: row.updated_at,
     realtime_location:
@@ -286,7 +314,7 @@ const addMyVehicle = async (driverId, payload) => {
   const numericDriverId = Number(driverId);
 
   try {
-    return await db.withTransaction(async (client) => {
+    const result = await db.withTransaction(async (client) => {
       const category = await resolveVehicleCategoryId(client, payload);
       const capacity =
         payload.capacity !== undefined && payload.capacity !== null
@@ -347,8 +375,13 @@ const addMyVehicle = async (driverId, payload) => {
         [newVehicleId]
       );
 
-      return formatVehicleRow(fullRows[0]);
+      const notification = await onboardingNotification(client, numericDriverId,
+        'تم تسجيل المركبة', 'المركبة بانتظار التفعيل من الإدارة.',
+        { action: 'vehicle_added', vehicle_id: Number(newVehicleId) });
+      return { vehicle: formatVehicleRow(fullRows[0]), notification };
     });
+    emitOnboarding(result.notification);
+    return result.vehicle;
   } catch (error) {
     rethrowDuplicateConstraint(error);
   }
@@ -362,7 +395,7 @@ const updateMyVehicle = async (driverId, vehicleId, payload) => {
   const numericVehicleId = Number(vehicleId);
 
   try {
-    return await db.withTransaction(async (client) => {
+    const result = await db.withTransaction(async (client) => {
       const { rows: existing } = await client.query(
         'SELECT vehicle_id, driver_id FROM vehicles WHERE vehicle_id = $1 FOR UPDATE',
         [numericVehicleId]
@@ -449,6 +482,10 @@ const updateMyVehicle = async (driverId, vehicleId, payload) => {
 
       return formatVehicleRow(fullRows[0]);
     });
+    getIo()?.to('admin:drivers').emit('notification:new', {
+      data: { kind: 'driver_onboarding', driver_id: numericDriverId, action: 'vehicle_updated', vehicle_id: numericVehicleId }
+    });
+    return result;
   } catch (error) {
     rethrowDuplicateConstraint(error);
   }
@@ -491,7 +528,9 @@ const uploadDriverDocument = async (driverId, payload) => {
   const numericDriverId = Number(driverId);
   const attachment = payload.file_base64 === undefined ? null : decodeDocumentAttachment(payload);
 
-  return db.withTransaction(async (client) => {
+  const result = await db.withTransaction(async (client) => {
+    // Serialize submissions by owner, including retries after a lost response.
+    await client.query('SELECT user_id FROM drivers WHERE user_id = $1 FOR UPDATE', [numericDriverId]);
     let vehicleId = null;
 
     if (payload.vehicle_id !== undefined && payload.vehicle_id !== null && String(payload.vehicle_id).trim() !== '') {
@@ -521,7 +560,25 @@ const uploadDriverDocument = async (driverId, payload) => {
         ? String(payload.expiry_date).trim()
         : null;
 
-    const { rows: inserted } = await client.query(
+    const docType = payload.document_type.trim();
+    let documentId;
+    let notification = null;
+    if (attachment) {
+      const { rows: duplicates } = await client.query(
+        `SELECT dd.document_id FROM driver_documents dd
+         JOIN driver_document_attachments da USING (document_id)
+         WHERE dd.driver_id = $1 AND dd.vehicle_id IS NOT DISTINCT FROM $2::bigint
+           AND dd.document_type = $3 AND dd.document_number IS NOT DISTINCT FROM $4
+           AND dd.expiry_date IS NOT DISTINCT FROM $5::date
+           AND da.content_type = $6 AND da.content = $7
+         ORDER BY dd.document_id DESC LIMIT 1`,
+        [numericDriverId, vehicleId, docType, docNumber, expiryDate,
+          attachment.contentType, attachment.content]
+      );
+      documentId = duplicates[0]?.document_id;
+    }
+    if (!documentId) {
+      const { rows: inserted } = await client.query(
       `
       INSERT INTO driver_documents (
         driver_id,
@@ -538,7 +595,7 @@ const uploadDriverDocument = async (driverId, payload) => {
       [
         numericDriverId,
         vehicleId,
-        payload.document_type.trim(),
+        docType,
         docNumber,
         attachment ? '' : payload.file_url.trim(),
         DOCUMENT_STATUS.PENDING,
@@ -546,15 +603,19 @@ const uploadDriverDocument = async (driverId, payload) => {
       ]
     );
 
-    const documentId = inserted[0].document_id;
-    if (attachment) {
-      await client.query(
-        'INSERT INTO driver_document_attachments (document_id, content_type, content) VALUES ($1, $2, $3)',
-        [documentId, attachment.contentType, attachment.content]
-      );
-      await client.query('UPDATE driver_documents SET file_url = $1 WHERE document_id = $2', [
-        `/api/v1/admin/documents/${documentId}/attachment`, documentId
-      ]);
+      documentId = inserted[0].document_id;
+      if (attachment) {
+        await client.query(
+          'INSERT INTO driver_document_attachments (document_id, content_type, content) VALUES ($1, $2, $3)',
+          [documentId, attachment.contentType, attachment.content]
+        );
+        await client.query('UPDATE driver_documents SET file_url = $1 WHERE document_id = $2', [
+          `/api/v1/admin/documents/${documentId}/attachment`, documentId
+        ]);
+      }
+      notification = await onboardingNotification(client, numericDriverId,
+        'تم استلام الوثيقة', 'وثيقتك قيد مراجعة الإدارة.',
+        { action: 'document_uploaded', document_id: Number(documentId), document_type: docType });
     }
 
     const { rows: fullRows } = await client.query(
@@ -583,8 +644,10 @@ const uploadDriverDocument = async (driverId, payload) => {
       [documentId]
     );
 
-    return formatDocumentRow(fullRows[0]);
+    return { document: formatDocumentRow(fullRows[0]), notification };
   });
+  emitOnboarding(result.notification);
+  return result.document;
 };
 
 const getDocumentAttachment = async documentId => {
@@ -770,7 +833,7 @@ const updateMyLocation = async (driverId, { latitude, longitude, heading = null,
           distance_meters: proximity.distance_meters,
           remaining_distance_meters: proximity.distance_meters,
           eta_minutes: proximity.eta_minutes,
-          timestamp: new Date().toISOString()
+          timestamp: row.updated_at
         };
         const rooms = io
           .to(`ride_${activeRide.ride_id}`)
@@ -947,7 +1010,18 @@ const listDrivers = async ({
 };
 
 const getDriverById = async (driverId) => {
-  return getDriverDetailedProfile(driverId);
+  const driver = await getDriverDetailedProfile(driverId);
+  const { rows } = await db.query(
+    `SELECT a.log_id, a.admin_id, u.full_name AS admin_name, a.action_type,
+            a.target_table, a.target_id, a.old_data, a.new_data, a.created_at
+     FROM admin_audit_logs a JOIN users u ON u.user_id = a.admin_id
+     WHERE (a.target_table = 'drivers' AND a.target_id = $1)
+        OR (a.target_table = 'vehicles' AND a.target_id IN (SELECT vehicle_id FROM vehicles WHERE driver_id = $1))
+        OR (a.target_table = 'driver_documents' AND a.target_id IN (SELECT document_id FROM driver_documents WHERE driver_id = $1))
+     ORDER BY a.log_id DESC LIMIT 100`,
+    [driver.user_id]
+  );
+  return { ...driver, audit_history: rows };
 };
 
 /**
@@ -964,7 +1038,7 @@ const updateDriverApprovalStatus = async (
   const nextApproval = approvalStatus.trim();
   const cleanReason = reason && String(reason).trim() !== '' ? String(reason).trim() : null;
 
-  return db.withTransaction(async (client) => {
+  const result = await db.withTransaction(async (client) => {
     const { rows } = await client.query(
       `
       SELECT user_id, approval_status, availability_status, approved_by, approved_at
@@ -1044,8 +1118,17 @@ const updateDriverApprovalStatus = async (
       client
     );
 
-    return getDriverDetailedProfile(numericDriverId, client);
+    const notification = oldRow.approval_status !== nextApproval
+      ? await onboardingNotification(client, numericDriverId, 'قرار اعتماد الحساب',
+          nextApproval === DRIVER_APPROVAL.APPROVED
+            ? 'تم اعتماد حسابك من الإدارة.'
+            : `حالة اعتماد حسابك: ${nextApproval === DRIVER_APPROVAL.REJECTED ? 'مرفوض' : 'معلّق'}.${cleanReason ? ' ' + cleanReason : ''}`,
+          { action: 'approval_changed', approval_status: nextApproval })
+      : null;
+    return { driver: await getDriverDetailedProfile(numericDriverId, client), notification };
   });
+  emitOnboarding(result.notification);
+  return result.driver;
 };
 
 /**
@@ -1149,7 +1232,7 @@ const reviewDriverDocument = async (
   const cleanRejectionReason =
     nextStatus === DOCUMENT_STATUS.REJECTED ? String(rejectionReason).trim() : null;
 
-  return db.withTransaction(async (client) => {
+  const result = await db.withTransaction(async (client) => {
     const { rows: existing } = await client.query(
       `
       SELECT document_id, driver_id, document_type, verification_status, rejection_reason
@@ -1165,6 +1248,7 @@ const reviewDriverDocument = async (
     }
 
     const oldDoc = existing[0];
+    let notification = null;
 
     // Check under the row lock so a repeated decision keeps the original reviewer and audit entry.
     if (oldDoc.verification_status !== nextStatus || oldDoc.rejection_reason !== cleanRejectionReason) {
@@ -1200,6 +1284,12 @@ const reviewDriverDocument = async (
         },
         client
       );
+      notification = await onboardingNotification(client, Number(oldDoc.driver_id),
+        'قرار مراجعة الوثيقة',
+        nextStatus === DOCUMENT_STATUS.APPROVED
+          ? 'تم اعتماد وثيقتك.'
+          : `تم رفض وثيقتك. السبب: ${cleanRejectionReason}`,
+        { action: 'document_reviewed', document_id: numericDocId, verification_status: nextStatus });
     }
 
     const { rows: fullRows } = await client.query(
@@ -1228,8 +1318,10 @@ const reviewDriverDocument = async (
       [numericDocId]
     );
 
-    return formatDocumentRow(fullRows[0]);
+    return { document: formatDocumentRow(fullRows[0]), notification };
   });
+  emitOnboarding(result.notification);
+  return result.document;
 };
 
 /**
@@ -1338,7 +1430,7 @@ const updateVehicleStatus = async (adminId, vehicleId, { status }, req = null) =
   const numericVehicleId = Number(vehicleId);
   const nextStatus = status.trim();
 
-  return db.withTransaction(async (client) => {
+  const result = await db.withTransaction(async (client) => {
     const { rows: existing } = await client.query(
       'SELECT vehicle_id, driver_id, status FROM vehicles WHERE vehicle_id = $1 FOR UPDATE',
       [numericVehicleId]
@@ -1433,8 +1525,15 @@ const updateVehicleStatus = async (adminId, vehicleId, { status }, req = null) =
       [numericVehicleId]
     );
 
-    return formatVehicleRow(fullRows[0]);
+    const notification = oldVehicle.status !== nextStatus
+      ? await onboardingNotification(client, ownerDriverId, 'تحديث حالة المركبة',
+          nextStatus === VEHICLE_STATUS.ACTIVE ? 'تم تفعيل مركبتك من الإدارة.' : 'تغيرت حالة مركبتك. راجع قائمة المركبات.',
+          { action: 'vehicle_status_changed', vehicle_id: numericVehicleId, status: nextStatus })
+      : null;
+    return { vehicle: formatVehicleRow(fullRows[0]), notification };
   });
+  emitOnboarding(result.notification);
+  return result.vehicle;
 };
 
 const updateVehicleAsAdmin = async (adminId, vehicleId, payload, req = null) => {

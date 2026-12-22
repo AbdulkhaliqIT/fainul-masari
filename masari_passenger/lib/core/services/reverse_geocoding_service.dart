@@ -160,7 +160,9 @@ class ReverseGeocodingService {
             .toString()
             .trim();
         if (addr.isNotEmpty) {
-          _cache[key] = addr;
+          if (body['source'] == 'external' || body['source'] == 'cache') {
+            _cache[key] = addr;
+          }
           return addr;
         }
       }

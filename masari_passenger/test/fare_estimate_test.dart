@@ -45,6 +45,75 @@ void main() {
     expect(controller.fareEstimate.value, isNull);
     expect(controller.fareEstimateFailed.value, isTrue);
   });
+
+  test('refreshes the fare while a changed destination is still being geocoded', () async {
+    SharedPreferences.setMockInitialValues({});
+    Get.put(PassengerAuthController());
+    final controller = PassengerRideController();
+    final dio = DioClient().dio;
+    final original = dio.httpClientAdapter;
+    final adapter = _RouteChangeAdapter();
+    dio.httpClientAdapter = adapter;
+    addTearDown(() { dio.httpClientAdapter = original; Get.reset(); });
+
+    controller.dropoffLat.value = 13.9782;
+    controller.dropoffLng.value = 44.1842;
+    await controller.estimateFare();
+    expect(controller.fareEstimate.value?.estimatedFare, 700);
+
+    final change = controller.updateDropoffCoords(13.9895, 44.1704);
+    await adapter.reverseRequested.future;
+    expect(controller.fareEstimate.value?.estimatedFare, isNot(700));
+    adapter.reverseResponse.complete(ResponseBody.fromString(
+      '{"success":true,"address":"University","source":"external"}', 200,
+      headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+    ));
+    await change;
+    expect(controller.fareEstimate.value?.estimatedFare, 970);
+  });
+
+  test('recovers a pending request when there is no accepted ride', () async {
+    SharedPreferences.setMockInitialValues({});
+    Get.put(PassengerAuthController());
+    final controller = PassengerRideController();
+    final dio = DioClient().dio;
+    final original = dio.httpClientAdapter;
+    dio.httpClientAdapter = _RouteChangeAdapter();
+    addTearDown(() { dio.httpClientAdapter = original; Get.reset(); });
+    await controller.checkActiveRide();
+    expect(controller.activeRide.value, isNull);
+    expect(controller.pendingRequest.value?.requestId, 17);
+  });
+}
+
+class _RouteChangeAdapter implements HttpClientAdapter {
+  final reverseRequested = Completer<void>();
+  final reverseResponse = Completer<ResponseBody>();
+  int quotes = 0;
+
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? requestStream,
+      Future<void>? cancelFuture) async {
+    switch (options.uri.path) {
+      case '/api/v1/pricing/estimate':
+        return _FareAdapter.quote(++quotes == 1 ? 700 : 970);
+      case '/api/v1/geo/reverse':
+        reverseRequested.complete();
+        return reverseResponse.future;
+      case '/api/v1/rides/active':
+        return _json({'success': true, 'data': null});
+      case '/api/v1/ride-requests/active':
+        return _json({'success': true, 'data': {'request_id': 17, 'request_status': 'pending'}});
+      default:
+        throw StateError('Unexpected path ${options.uri.path}');
+    }
+  }
+
+  ResponseBody _json(Map<String, dynamic> value) => ResponseBody.fromString(jsonEncode(value), 200,
+    headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _FareAdapter implements HttpClientAdapter {

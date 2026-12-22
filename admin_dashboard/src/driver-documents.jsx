@@ -42,6 +42,7 @@ const attachmentExtensions = {'image/png':'png','image/jpeg':'jpg','application/
 
 function StoredAttachment({documentId,type}) {
   const [result,setResult] = useState({kind:'loading'}), [attempt,setAttempt] = useState(0);
+  const [expanded,setExpanded] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     let objectUrl;
@@ -76,8 +77,13 @@ function StoredAttachment({documentId,type}) {
   </div>;
   const pdf = result.mime === 'application/pdf';
   return <div className="space-y-2">
-    {!pdf && <img src={result.url} alt={`مرفق ${type}`} className="max-h-64 max-w-full rounded-lg border object-contain"
-      onError={() => setResult({kind:'error'})}/>}
+    {!pdf && <>
+      <div className={expanded ? 'max-h-[70vh] overflow-auto' : ''}>
+        <img src={result.url} alt={`مرفق ${type}`} className={expanded ? 'max-w-none rounded-lg border' : 'max-h-64 max-w-full rounded-lg border object-contain'}
+          onError={() => setResult({kind:'error'})}/>
+      </div>
+      <Button aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? 'تصغير الصورة' : 'تكبير الصورة'}</Button>
+    </>}
     <a href={result.url} download={`driver-document-${documentId}.${attachmentExtensions[result.mime]}`}
       className="text-blue-700 dark:text-blue-300 underline">{pdf ? 'تنزيل ملف PDF' : 'تنزيل صورة الوثيقة'}</a>
   </div>;
@@ -85,7 +91,8 @@ function StoredAttachment({documentId,type}) {
 
 export default function DriverDocument({record,driverName,onReviewed}) {
   const [reviewed,setReviewed] = useState(null);
-  const document = reviewed || record;
+  const document = reviewed && (!record.verified_at ||
+    new Date(reviewed.verified_at) > new Date(record.verified_at)) ? reviewed : record;
   const [decision,setDecision] = useState(null), [reason,setReason] = useState('');
   const [reasonError,setReasonError] = useState(''), [error,setError] = useState(''), [busy,setBusy] = useState(false);
   const locked = useRef(false);

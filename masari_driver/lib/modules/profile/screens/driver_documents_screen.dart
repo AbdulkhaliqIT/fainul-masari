@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:file_selector/file_selector.dart' as files;
 import 'package:get/get.dart';
+import 'package:image_picker/image_picker.dart';
 
+import '../../../core/utils/document_upload.dart';
 import '../../../models/driver_extra_models.dart';
 import '../profile_controller.dart';
+import 'document_pdf_preview.dart';
 
 /// شاشة إدارة ورفع وثائق السائق والمركبة (/api/v1/drivers/me/documents)
 class DriverDocumentsScreen extends StatefulWidget {
@@ -58,6 +63,15 @@ class _DriverDocumentsScreenState extends State<DriverDocumentsScreen> {
             _controller.documents.isEmpty) {
           return const Center(child: CircularProgressIndicator());
         }
+        if (_controller.profileError.value.isNotEmpty && _controller.documents.isEmpty) {
+          return Center(child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_controller.profileError.value),
+              TextButton(onPressed: _controller.fetchDocumentsAndVehicles, child: const Text('إعادة المحاولة')),
+            ],
+          ));
+        }
 
         if (_controller.documents.isEmpty) {
           return Center(
@@ -102,6 +116,9 @@ class _DriverDocumentsScreenState extends State<DriverDocumentsScreen> {
               return _DocumentCard(
                 doc: doc,
                 typeLabel: _docTypeLabels[doc.documentType] ?? doc.documentType,
+                onResubmit: doc.verificationStatus == 'rejected'
+                    ? () => _openUploadSheet(context, previous: doc)
+                    : null,
               );
             },
           ),
@@ -110,7 +127,7 @@ class _DriverDocumentsScreenState extends State<DriverDocumentsScreen> {
     );
   }
 
-  void _openUploadSheet(BuildContext context) {
+  void _openUploadSheet(BuildContext context, {DriverDocumentModel? previous}) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -121,6 +138,7 @@ class _DriverDocumentsScreenState extends State<DriverDocumentsScreen> {
       builder: (_) => _UploadDocumentSheet(
         controller: _controller,
         typeLabels: _docTypeLabels,
+        previous: previous,
       ),
     );
   }
@@ -129,8 +147,9 @@ class _DriverDocumentsScreenState extends State<DriverDocumentsScreen> {
 class _DocumentCard extends StatelessWidget {
   final DriverDocumentModel doc;
   final String typeLabel;
+  final VoidCallback? onResubmit;
 
-  const _DocumentCard({required this.doc, required this.typeLabel});
+  const _DocumentCard({required this.doc, required this.typeLabel, this.onResubmit});
 
   @override
   Widget build(BuildContext context) {
@@ -212,6 +231,12 @@ class _DocumentCard extends StatelessWidget {
                   fontWeight: FontWeight.w600),
             ),
           ],
+          if (onResubmit != null)
+            OutlinedButton.icon(
+              onPressed: onResubmit,
+              icon: const Icon(Icons.replay_rounded),
+              label: const Text('إعادة تقديم الوثيقة'),
+            ),
         ],
       ),
     );
@@ -221,10 +246,12 @@ class _DocumentCard extends StatelessWidget {
 class _UploadDocumentSheet extends StatefulWidget {
   final ProfileController controller;
   final Map<String, String> typeLabels;
+  final DriverDocumentModel? previous;
 
   const _UploadDocumentSheet({
     required this.controller,
     required this.typeLabels,
+    this.previous,
   });
 
   @override
@@ -234,10 +261,10 @@ class _UploadDocumentSheet extends StatefulWidget {
 class _UploadDocumentSheetState extends State<_UploadDocumentSheet> {
   final _formKey = GlobalKey<FormState>();
   final _docNumberController = TextEditingController();
-  final _fileUrlController = TextEditingController(
-    text: 'https://storage.masari.ye/docs/sample-doc.jpg',
-  );
   final _expiryController = TextEditingController();
+  DocumentUpload? _document;
+  bool _picking = false;
+  String? _fileError;
 
   String _selectedType = 'driving_license';
   int? _selectedVehicleId;
@@ -246,9 +273,23 @@ class _UploadDocumentSheetState extends State<_UploadDocumentSheet> {
       _selectedType == 'car_registration' || _selectedType == 'insurance';
 
   @override
+  void initState() {
+    super.initState();
+    final previous = widget.previous;
+    if (previous != null) {
+      _selectedType = previous.documentType;
+      _selectedVehicleId = previous.vehicleId;
+      _docNumberController.text = previous.documentNumber ?? '';
+      final expiry = DateTime.tryParse(previous.expiryDate ?? '');
+      if (expiry != null && expiry.isAfter(DateTime.now())) {
+        _expiryController.text = previous.expiryDate!;
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _docNumberController.dispose();
-    _fileUrlController.dispose();
     _expiryController.dispose();
     super.dispose();
   }
@@ -272,14 +313,73 @@ class _UploadDocumentSheetState extends State<_UploadDocumentSheet> {
 
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    final selected = _document;
+    if (selected == null) {
+      setState(() => _fileError = 'يرجى اختيار ملف الوثيقة أولًا.');
+      return;
+    }
+    final vehicleId = _selectedVehicleId ??
+        (widget.controller.vehicles.isNotEmpty ? widget.controller.vehicles.first.vehicleId : null);
+    if (_needsVehicle && vehicleId == null) {
+      setState(() => _fileError = 'أضف مركبة واربط الوثيقة بها.');
+      return;
+    }
     final ok = await widget.controller.uploadDocument(
       documentType: _selectedType,
-      fileUrl: _fileUrlController.text,
-      vehicleId: _needsVehicle ? _selectedVehicleId : null,
+      fileBytes: selected.bytes,
+      contentType: selected.contentType,
+      vehicleId: _needsVehicle ? vehicleId : null,
       documentNumber: _docNumberController.text,
       expiryDate: _expiryController.text,
     );
     if (ok && mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _pick({ImageSource? source}) async {
+    if (_picking || widget.controller.isUploadingDocument.value) return;
+    setState(() { _picking = true; _fileError = null; });
+    try {
+      final file = source == null
+          ? await files.openFile(acceptedTypeGroups: const [
+              files.XTypeGroup(
+                label: 'PNG / JPEG / PDF',
+                extensions: ['png', 'jpg', 'jpeg', 'pdf'],
+                mimeTypes: ['image/png', 'image/jpeg', 'application/pdf'],
+                uniformTypeIdentifiers: ['public.png', 'public.jpeg', 'com.adobe.pdf'],
+              ),
+            ])
+          : await ImagePicker().pickImage(source: source);
+      if (file == null) return;
+      if (await file.length() > maxDocumentBytes) {
+        throw const FormatException('حجم الوثيقة يتجاوز 4 ميغابايت.');
+      }
+      final document = DocumentUpload(name: file.name, bytes: await file.readAsBytes());
+      if (mounted) setState(() => _document = document);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _document = null;
+          _fileError = error is FormatException
+              ? error.message : 'تعذر اختيار الملف أو الوصول إلى الكاميرا. تحقق من الصلاحيات وحاول مجددًا.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  void _preview(DocumentUpload selected) {
+    showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: Text(selected.name),
+      content: SizedBox(
+        width: 500, height: 400,
+        child: selected.isPdf
+            ? DocumentPdfPreview(bytes: selected.bytes)
+            : InteractiveViewer(child: Image.memory(selected.bytes, errorBuilder: (_, _, _) =>
+                const Center(child: Text('تعذر معاينة الصورة.')))),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('إغلاق المعاينة'))],
+    ));
   }
 
   @override
@@ -306,7 +406,7 @@ class _UploadDocumentSheetState extends State<_UploadDocumentSheet> {
                 items: widget.typeLabels.entries
                     .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
                     .toList(),
-                onChanged: (v) {
+                onChanged: widget.previous != null ? null : (v) {
                   if (v != null) {
                     setState(() {
                       _selectedType = v;
@@ -339,7 +439,7 @@ class _UploadDocumentSheetState extends State<_UploadDocumentSheet> {
                               child: Text('${v.make} ${v.model} (${v.plateNumber})'),
                             ))
                         .toList(),
-                    onChanged: (v) => setState(() => _selectedVehicleId = v),
+                    onChanged: widget.previous != null ? null : (v) => setState(() => _selectedVehicleId = v),
                   );
                 }),
               ],
@@ -352,13 +452,44 @@ class _UploadDocumentSheetState extends State<_UploadDocumentSheet> {
                 ),
               ),
               const SizedBox(height: 12),
-              TextFormField(
-                controller: _fileUrlController,
-                decoration: const InputDecoration(
-                  labelText: 'رابط ملف الوثيقة (file_url)',
+              Obx(() {
+                final busy = widget.controller.isUploadingDocument.value || _picking;
+                return Wrap(
+                  spacing: 8, runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(onPressed: busy ? null : () => _pick(source: ImageSource.gallery),
+                      icon: const Icon(Icons.photo_library_outlined), label: const Text('اختيار صورة')),
+                    OutlinedButton.icon(onPressed: busy ? null : () => _pick(),
+                      icon: const Icon(Icons.attach_file), label: const Text('اختيار ملف PDF أو صورة')),
+                    if (kIsWeb || defaultTargetPlatform == TargetPlatform.android ||
+                        defaultTargetPlatform == TargetPlatform.iOS)
+                      OutlinedButton.icon(onPressed: busy ? null : () => _pick(source: ImageSource.camera),
+                        icon: const Icon(Icons.camera_alt_outlined), label: const Text('التقاط صورة')),
+                  ],
+                );
+              }),
+              const SizedBox(height: 8),
+              const Text('الملفات المدعومة PNG وJPEG وPDF • الحد الأقصى 4 ميغابايت',
+                style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+              if (_picking) const LinearProgressIndicator(),
+              if (_document case final selected?) ...[
+                const SizedBox(height: 10),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: selected.isPdf
+                      ? const Icon(Icons.picture_as_pdf, color: Color(0xFFDC2626))
+                      : Image.memory(selected.bytes, width: 52, height: 52, fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined)),
+                  title: Text(selected.name),
+                  subtitle: Text(selected.size),
+                  trailing: TextButton(onPressed: () => _preview(selected), child: const Text('معاينة')),
                 ),
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'رابط الملف مطلوب' : null,
+              ],
+              if (_fileError != null) Text(_fileError!, style: const TextStyle(color: Color(0xFFDC2626))),
+              Obx(() => widget.controller.isUploadingDocument.value
+                ? LinearProgressIndicator(value: widget.controller.uploadProgress.value == 0
+                    ? null : widget.controller.uploadProgress.value.clamp(0.0, 1.0).toDouble())
+                : const SizedBox.shrink()
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -375,7 +506,7 @@ class _UploadDocumentSheetState extends State<_UploadDocumentSheet> {
                 () => FilledButton(
                   onPressed: widget.controller.isUploadingDocument.value
                       ? null
-                      : _submit,
+                      : _picking ? null : _submit,
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                   ),

@@ -14,7 +14,12 @@ class SocketService {
   factory SocketService() => _instance;
 
   io.Socket? _socket;
+  String? _socketToken;
+  int? _activeRideRoomId;
+  bool _joinOnline = false;
   final RxBool isConnected = false.obs;
+  final RxInt onboardingRevision = 0.obs;
+  void Function(Map<String, dynamic> data)? onOnboardingNotification;
 
   void Function(Map<String, dynamic> data)? onNewRideRequest;
   void Function(Map<String, dynamic> data)? onRideRequestTaken;
@@ -27,13 +32,14 @@ class SocketService {
 
   /// تهيئة الاتصال بخادم Socket.IO مع تمرير Access Token عبر auth
   Future<void> connect({bool joinOnlineOnConnect = false}) async {
+    if (joinOnlineOnConnect) _joinOnline = true;
     final prefs = await SharedPreferences.getInstance();
     final accessToken = prefs.getString(StorageKeys.accessToken);
     if (accessToken == null || accessToken.isEmpty) {
       return;
     }
 
-    if (_socket != null) {
+    if (_socket != null && _socketToken == accessToken) {
       if (_socket!.connected) {
         isConnected.value = true;
         if (joinOnlineOnConnect) {
@@ -41,6 +47,10 @@ class SocketService {
         }
         return;
       }
+      _socket!.connect();
+      return;
+    }
+    if (_socket != null) {
       _socket!.dispose();
       _socket = null;
     }
@@ -58,8 +68,11 @@ class SocketService {
     socket.onConnect((_) {
       isConnected.value = true;
       debugPrint('SocketService: connected (${socket.id})');
-      if (joinOnlineOnConnect) {
+      if (_joinOnline) {
         joinDriversOnline();
+      }
+      if (_activeRideRoomId != null) {
+        socket.emit('ride:join', {'ride_id': _activeRideRoomId});
       }
     });
 
@@ -109,12 +122,23 @@ class SocketService {
         onDriverNearDropoff?.call(Map<String, dynamic>.from(payload));
       }
     });
+    socket.on('notification:new', (payload) {
+      if (payload is Map && payload['data'] is Map &&
+          payload['data']['kind'] == 'driver_onboarding') {
+        onboardingRevision.value++;
+        onOnboardingNotification?.call(Map<String, dynamic>.from(payload['data'] as Map));
+      }
+    });
 
     _socket = socket;
+    _socketToken = accessToken;
   }
 
   /// إغلاق الاتصال وتفريغ الموارد (عند تسجيل الخروج)
   void disconnect() {
+    _socketToken = null;
+    _activeRideRoomId = null;
+    _joinOnline = false;
     if (_socket != null) {
       _socket!.clearListeners();
       _socket!.disconnect();
@@ -126,17 +150,28 @@ class SocketService {
 
   /// انضمام السائق لغرفة السائقين المتاحين (drivers:online)
   void joinDriversOnline() {
+    _joinOnline = true;
     _socket?.emit('driver:availability:join', const <String, dynamic>{});
   }
 
   /// مغادرة السائق لغرفة السائقين المتاحين (drivers:online)
   void leaveDriversOnline() {
+    _joinOnline = false;
     _socket?.emit('driver:availability:leave', const <String, dynamic>{});
   }
 
   /// الانضمام لغرفة رحلة محددة (`ride_<rideId>`)
   void joinRideRoom(int rideId) {
+    if (_activeRideRoomId != rideId) clearActiveRideRoom();
+    _activeRideRoomId = rideId;
     _socket?.emit('ride:join', {'ride_id': rideId});
+  }
+
+  void clearActiveRideRoom() {
+    if (_activeRideRoomId != null && connected) {
+      _socket!.emit('ride:leave', {'ride_id': _activeRideRoomId});
+    }
+    _activeRideRoomId = null;
   }
 
   /// بث موقع السائق اللحظي عبر Socket.IO (`driver:location_update`) — يدعم وجود أو غياب rideId
@@ -156,6 +191,7 @@ class SocketService {
       'heading': heading,
       'speed': speedKmh,
       'speed_kmh': speedKmh,
+      'observed_at': DateTime.now().toUtc().toIso8601String(),
     };
     if (rideId != null && rideId > 0) {
       payload['ride_id'] = rideId;

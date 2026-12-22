@@ -1004,11 +1004,16 @@ const listAdminRides = async (query = {}) => {
  * 10. إلغاء إداري لرحلة نشطة + توثيق في سجل التدقيق الإداري (admin_audit_logs)
  */
 const emitRideStatus = (ride) => {
-  getIo()?.to(`ride_${ride.ride_id}`)
+  const io = getIo();
+  io?.to(`ride_${ride.ride_id}`)
     .to(`ride:${ride.ride_id}`)
     .to(`user:${ride.passenger_id}`)
     .to(`user:${ride.driver_id}`)
     .to('admin:live-map').emit('ride:status:updated', ride);
+  if (ride.ride_status === RIDE_STATUS.COMPLETED || ride.ride_status === RIDE_STATUS.CANCELLED) {
+    const rooms = [`ride:${ride.ride_id}`, `ride_${ride.ride_id}`];
+    io?.in(rooms).socketsLeave(rooms);
+  }
 };
 
 const adminForceCancelRide = async (adminId, rideId, { cancellation_reason }, req) => {

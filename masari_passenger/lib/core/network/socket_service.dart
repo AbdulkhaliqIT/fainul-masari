@@ -112,6 +112,7 @@ class SocketService {
   }
 
   void disconnect() {
+    _activeRideRoomId = null;
     if (_socket != null) {
       _socket!.clearListeners();
       _socket!.disconnect();
@@ -123,11 +124,15 @@ class SocketService {
 
   /// الانضمام لغرفة الرحلة (`ride_<rideId>`) لاستلام موقع السائق لحظياً
   void joinRideRoom(int rideId) {
+    if (_activeRideRoomId != rideId) clearActiveRideRoom();
     _activeRideRoomId = rideId;
     _socket?.emit('ride:join', {'ride_id': rideId});
   }
 
   void clearActiveRideRoom() {
+    if (_activeRideRoomId != null && _socket?.connected == true) {
+      _socket!.emit('ride:leave', {'ride_id': _activeRideRoomId});
+    }
     _activeRideRoomId = null;
   }
 

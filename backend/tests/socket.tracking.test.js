@@ -243,6 +243,23 @@ describe('طبقة البث والتتبع اللحظي عبر Socket.IO (Real-T
     assert.equal(outdated.success, false);
     assert.equal(outdated.error.code, 'STALE_LOCATION');
 
+    const staleWithoutRide = await emitWithAck(driverSocket, 'driver:location_update', {
+      lat: 13.2, lng: 44.1, observed_at: '2026-01-01T00:00:00.000Z'
+    });
+    assert.equal(staleWithoutRide.success, false);
+    assert.equal(staleWithoutRide.error.code, 'STALE_LOCATION');
+
+    const unauthorizedLocation = await emitWithAck(intruderSocket, 'driver:location_update', {
+      lat: 13.2, lng: 44.1
+    });
+    assert.equal(unauthorizedLocation.error.code, 'FORBIDDEN_DRIVER');
+
+    const completedJoin = await emitWithAck(intruderSocket, 'ride:join', { ride_id: 1 });
+    assert.equal(completedJoin.error.code, 'RIDE_NOT_ACTIVE');
+
+    const leave = await emitWithAck(passengerSocket, 'ride:leave', { ride_id: 2 });
+    assert.equal(leave.success, true);
+
     // التأكد من أنه تم إدراج نقطة واحدة فقط في ride_tracking بفضل الحفظ الذكي المقتصد
     const trackCountRes = await db.query(
       'SELECT COUNT(*)::int AS cnt FROM ride_tracking WHERE tracking_id > $1',

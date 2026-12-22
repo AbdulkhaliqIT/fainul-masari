@@ -10,6 +10,7 @@ import '../../core/network/dio_client.dart';
 import '../../core/network/socket_service.dart';
 import '../../models/passenger_user_model.dart';
 import '../home/screens/passenger_home_screen.dart';
+import '../rides/passenger_ride_controller.dart';
 import 'screens/login_screen.dart';
 
 /// وحدة التحكم بمصادقة وجلسة العميل (الراكب)
@@ -189,7 +190,6 @@ class PassengerAuthController extends GetxController {
           data: refreshToken != null ? {'refresh_token': refreshToken} : null,
         );
       } catch (_) {}
-      SocketService().disconnect();
       await _clearSession();
       Get.offAll(() => const LoginScreen());
     } catch (_) {}
@@ -264,6 +264,10 @@ class PassengerAuthController extends GetxController {
   }
 
   Future<void> _clearSession() async {
+    if (Get.isRegistered<PassengerRideController>()) {
+      Get.delete<PassengerRideController>(force: true);
+    }
+    SocketService().disconnect();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(StorageKeys.accessToken);
     await prefs.remove(StorageKeys.refreshToken);
