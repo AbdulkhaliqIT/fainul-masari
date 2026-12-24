@@ -78,12 +78,6 @@ class SocketService {
       }
     });
 
-    socket.on('driver_location_changed', (payload) {
-      if (payload is Map) {
-        onDriverLocationUpdate?.call(Map<String, dynamic>.from(payload));
-      }
-    });
-
     socket.on('ride:location:update', (payload) {
       if (payload is Map) {
         onDriverLocationUpdate?.call(Map<String, dynamic>.from(payload));

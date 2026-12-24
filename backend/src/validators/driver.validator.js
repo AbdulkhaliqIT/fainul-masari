@@ -329,6 +329,12 @@ const validateUpdateLocation = (req) => {
   const lat = Number(body.latitude);
   const lng = Number(body.longitude);
 
+  if ((lat === 0 && lng === 0) || [body.latitude, body.longitude].some(
+    value => typeof value !== 'number' && (typeof value !== 'string' || !value.trim())
+  )) {
+    errors.push({ field: 'location', message: 'يلزم رصد صالح لموقع السائق' });
+  }
+
   if (body.latitude === undefined || body.latitude === null || Number.isNaN(lat) || lat < -90 || lat > 90) {
     errors.push({
       field: 'latitude',

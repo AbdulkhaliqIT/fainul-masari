@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -189,13 +190,14 @@ class SocketService {
   }
 
   /// بث موقع السائق اللحظي عبر Socket.IO (`driver:location_update`) — يدعم وجود أو غياب rideId
-  bool sendDriverLocation({
+  Future<bool> sendDriverLocation({
+    required DateTime observedAt,
     int? rideId,
     required double latitude,
     required double longitude,
     required double heading,
     double speedKmh = 0,
-  }) {
+  }) async {
     if (_socket == null || !_socket!.connected) return false;
     final payload = <String, dynamic>{
       'lat': latitude,
@@ -205,12 +207,17 @@ class SocketService {
       'heading': heading,
       'speed': speedKmh,
       'speed_kmh': speedKmh,
-      'observed_at': DateTime.now().toUtc().toIso8601String(),
+      'observed_at': observedAt.toUtc().toIso8601String(),
     };
     if (rideId != null && rideId > 0) {
       payload['ride_id'] = rideId;
     }
-    _socket!.emit('driver:location_update', payload);
-    return true;
+    final ack = Completer<bool>();
+    _socket!.emitWithAck('driver:location_update', payload, ack: (response) {
+      if (!ack.isCompleted) {
+        ack.complete(response is Map && response['success'] == true);
+      }
+    });
+    return ack.future.timeout(const Duration(seconds: 4), onTimeout: () => false);
   }
 }

@@ -188,6 +188,14 @@ describe('طبقة البث والتتبع اللحظي عبر Socket.IO (Real-T
     assert.equal(driverJoin.success, true);
     assert.equal(driverJoin.room, 'ride:2');
 
+    let foreignPositions = 0;
+    intruderSocket.on('ride:location:update', () => foreignPositions++);
+    intruderSocket.on('driver_location_changed', () => foreignPositions++);
+    for (const coords of [{lat:0,lng:0}, {lat:'',lng:44}, {lat:13,lng:44,heading:360}]) {
+      const invalid = await emitWithAck(driverSocket, 'driver:location_update', {rideId:2, ...coords});
+      assert.equal(invalid.error.code, 'VALIDATION_ERROR');
+    }
+
     // 3. تجهيز مستمعي البث اللحظي لدى الراكب وفي غرفة المراقبة الإدارية admin:live-map
     const passengerUpdatePromise = new Promise((resolve) => {
       passengerSocket.once('ride:location:update', resolve);
@@ -249,6 +257,7 @@ describe('طبقة البث والتتبع اللحظي عبر Socket.IO (Real-T
     assert.equal(staleWithoutRide.success, false);
     assert.equal(staleWithoutRide.error.code, 'STALE_LOCATION');
 
+    assert.equal(foreignPositions, 0);
     const unauthorizedLocation = await emitWithAck(intruderSocket, 'driver:location_update', {
       lat: 13.2, lng: 44.1
     });

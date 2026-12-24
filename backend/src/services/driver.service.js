@@ -52,8 +52,18 @@ const formatVehicleRow = (row) => ({
   updated_at: row.updated_at
 });
 
+// A new submission replaces the same type for the same owner and vehicle only.
+// Compare against all rows even when the admin list is filtered by status.
+const currentDocumentSql = `NOT EXISTS (
+  SELECT 1 FROM driver_documents newer
+  WHERE newer.driver_id = dd.driver_id AND newer.document_type = dd.document_type
+    AND newer.vehicle_id IS NOT DISTINCT FROM dd.vehicle_id
+    AND newer.document_id > dd.document_id
+) AS is_current`;
+
 const formatDocumentRow = (row) => ({
   document_id: Number(row.document_id),
+  is_current: row.is_current,
   driver_id: Number(row.driver_id),
   vehicle_id: row.vehicle_id !== null ? Number(row.vehicle_id) : null,
   plate_number: row.plate_number || null,
@@ -86,7 +96,7 @@ const getDriverDetailedProfile = async (driverId, executor = db) => {
       u.status AS account_status,
       u.avatar_url,
       d.license_number,
-      d.license_expiry,
+      d.license_expiry::text AS license_expiry,
       d.approval_status,
       d.availability_status,
       d.rating_avg,
@@ -146,7 +156,7 @@ const getDriverDetailedProfile = async (driverId, executor = db) => {
     executor.query(
       `
       SELECT
-        dd.document_id,
+        dd.document_id, ${currentDocumentSql},
         dd.driver_id,
         dd.vehicle_id,
         v.plate_number,
@@ -158,7 +168,7 @@ const getDriverDetailedProfile = async (driverId, executor = db) => {
         dd.verified_by,
         vu.full_name AS verifier_name,
         dd.verified_at,
-        dd.expiry_date,
+        dd.expiry_date::text AS expiry_date,
         dd.created_at,
         dd.updated_at
       FROM driver_documents dd
@@ -279,6 +289,12 @@ const resolveVehicleCategoryId = async (client, { category_id: categoryId, categ
   return rows[0];
 };
 
+const validateVehicleCapacity = (capacity, category) => {
+  if (Number(capacity) > Number(category.max_capacity)) {
+    throw new AppError(`سعة المركبة تتجاوز حد الفئة (${category.max_capacity} ركاب)`, 422, 'VEHICLE_CAPACITY_EXCEEDED');
+  }
+};
+
 const listMyVehicles = async (driverId) => {
   const { rows } = await db.query(
     `
@@ -320,6 +336,7 @@ const addMyVehicle = async (driverId, payload) => {
         payload.capacity !== undefined && payload.capacity !== null
           ? Number(payload.capacity)
           : Number(category.max_capacity) || 4;
+      validateVehicleCapacity(capacity, category);
 
       const { rows } = await client.query(
         `
@@ -397,7 +414,7 @@ const updateMyVehicle = async (driverId, vehicleId, payload) => {
   try {
     const result = await db.withTransaction(async (client) => {
       const { rows: existing } = await client.query(
-        'SELECT vehicle_id, driver_id FROM vehicles WHERE vehicle_id = $1 FOR UPDATE',
+        'SELECT vehicle_id, driver_id, category_id, capacity FROM vehicles WHERE vehicle_id = $1 FOR UPDATE',
         [numericVehicleId]
       );
 
@@ -412,8 +429,10 @@ const updateMyVehicle = async (driverId, vehicleId, payload) => {
       const setClauses = [];
       const params = [];
 
-      if (payload.category_id !== undefined || payload.category_code !== undefined) {
-        const category = await resolveVehicleCategoryId(client, payload);
+      const changeCategory = payload.category_id !== undefined || payload.category_code !== undefined;
+      const category = await resolveVehicleCategoryId(client, changeCategory ? payload : existing[0]);
+      validateVehicleCapacity(payload.capacity ?? existing[0].capacity, category);
+      if (changeCategory) {
         params.push(category.category_id);
         setClauses.push(`category_id = $${params.length}`);
       }
@@ -495,7 +514,7 @@ const listMyDocuments = async (driverId) => {
   const { rows } = await db.query(
     `
     SELECT
-      dd.document_id,
+      dd.document_id, ${currentDocumentSql},
       dd.driver_id,
       dd.vehicle_id,
       v.plate_number,
@@ -507,7 +526,7 @@ const listMyDocuments = async (driverId) => {
       dd.verified_by,
       vu.full_name AS verifier_name,
       dd.verified_at,
-      dd.expiry_date,
+      dd.expiry_date::text AS expiry_date,
       dd.created_at,
       dd.updated_at
     FROM driver_documents dd
@@ -621,7 +640,7 @@ const uploadDriverDocument = async (driverId, payload) => {
     const { rows: fullRows } = await client.query(
       `
       SELECT
-        dd.document_id,
+        dd.document_id, ${currentDocumentSql},
         dd.driver_id,
         dd.vehicle_id,
         v.plate_number,
@@ -633,7 +652,7 @@ const uploadDriverDocument = async (driverId, payload) => {
         dd.verified_by,
         vu.full_name AS verifier_name,
         dd.verified_at,
-        dd.expiry_date,
+        dd.expiry_date::text AS expiry_date,
         dd.created_at,
         dd.updated_at
       FROM driver_documents dd
@@ -743,7 +762,7 @@ const updateMyLocation = async (driverId, { latitude, longitude, heading = null,
   const cleanHeading = heading !== undefined && heading !== null ? Number(heading) : null;
 
   const { rows: driverRows } = await db.query(
-    'SELECT user_id, approval_status FROM drivers WHERE user_id = $1',
+    'SELECT user_id, approval_status, availability_status FROM drivers WHERE user_id = $1',
     [numericDriverId]
   );
 
@@ -757,6 +776,13 @@ const updateMyLocation = async (driverId, { latitude, longitude, heading = null,
       422,
       'DRIVER_NOT_APPROVED'
     );
+  }
+
+  if (driverRows[0].availability_status === DRIVER_AVAILABILITY.OFFLINE) {
+    throw new AppError('السائق غير متاح لبث الموقع', 422, 'DRIVER_OFFLINE');
+  }
+  if (observedAt && Date.parse(observedAt) < Date.now() - 60000) {
+    throw new AppError('انتهت صلاحية رصد الموقع', 409, 'STALE_LOCATION');
   }
 
   const { rows } = await db.query(
@@ -947,7 +973,7 @@ const listDrivers = async ({
       u.email,
       u.status AS account_status,
       d.license_number,
-      d.license_expiry,
+      d.license_expiry::text AS license_expiry,
       d.approval_status,
       d.availability_status,
       d.rating_avg,
@@ -1054,6 +1080,12 @@ const updateDriverApprovalStatus = async (
     }
 
     const oldRow = rows[0];
+    if (oldRow.approval_status === nextApproval) {
+      const driver = await getDriverDetailedProfile(numericDriverId, client);
+      if (driver.approval_reason === cleanReason || nextApproval === DRIVER_APPROVAL.APPROVED) {
+        return { driver, notification: null };
+      }
+    }
 
     if (
       oldRow.availability_status === DRIVER_AVAILABILITY.ON_TRIP &&
@@ -1118,13 +1150,11 @@ const updateDriverApprovalStatus = async (
       client
     );
 
-    const notification = oldRow.approval_status !== nextApproval
-      ? await onboardingNotification(client, numericDriverId, 'قرار اعتماد الحساب',
-          nextApproval === DRIVER_APPROVAL.APPROVED
-            ? 'تم اعتماد حسابك من الإدارة.'
-            : `حالة اعتماد حسابك: ${nextApproval === DRIVER_APPROVAL.REJECTED ? 'مرفوض' : 'معلّق'}.${cleanReason ? ' ' + cleanReason : ''}`,
-          { action: 'approval_changed', approval_status: nextApproval })
-      : null;
+    const notification = await onboardingNotification(client, numericDriverId, 'قرار اعتماد الحساب',
+      nextApproval === DRIVER_APPROVAL.APPROVED
+        ? 'تم اعتماد حسابك من الإدارة.'
+        : `حالة اعتماد حسابك: ${nextApproval === DRIVER_APPROVAL.REJECTED ? 'مرفوض' : 'معلّق'}.${cleanReason ? ' ' + cleanReason : ''}`,
+      { action: 'approval_changed', approval_status: nextApproval });
     return { driver: await getDriverDetailedProfile(numericDriverId, client), notification };
   });
   emitOnboarding(result.notification);
@@ -1175,7 +1205,7 @@ const listDriverDocuments = async ({
   const { rows } = await db.query(
     `
     SELECT
-      dd.document_id,
+      dd.document_id, ${currentDocumentSql},
       dd.driver_id,
       du.full_name AS driver_name,
       du.phone AS driver_phone,
@@ -1189,7 +1219,7 @@ const listDriverDocuments = async ({
       dd.verified_by,
       vu.full_name AS verifier_name,
       dd.verified_at,
-      dd.expiry_date,
+      dd.expiry_date::text AS expiry_date,
       dd.created_at,
       dd.updated_at
     FROM driver_documents dd
@@ -1233,11 +1263,17 @@ const reviewDriverDocument = async (
     nextStatus === DOCUMENT_STATUS.REJECTED ? String(rejectionReason).trim() : null;
 
   const result = await db.withTransaction(async (client) => {
+    // Match the upload lock before checking for a more recent version.
+    await client.query(
+      'SELECT user_id FROM drivers WHERE user_id = (SELECT driver_id FROM driver_documents WHERE document_id = $1) FOR UPDATE',
+      [numericDocId]
+    );
     const { rows: existing } = await client.query(
       `
-      SELECT document_id, driver_id, document_type, verification_status, rejection_reason
-      FROM driver_documents
-      WHERE document_id = $1
+      SELECT dd.document_id, dd.driver_id, dd.document_type, dd.verification_status,
+             dd.rejection_reason, ${currentDocumentSql}
+      FROM driver_documents dd
+      WHERE dd.document_id = $1
       FOR UPDATE
       `,
       [numericDocId]
@@ -1248,6 +1284,9 @@ const reviewDriverDocument = async (
     }
 
     const oldDoc = existing[0];
+    if (!oldDoc.is_current) {
+      throw new AppError('توجد نسخة أحدث من الوثيقة. افتح النسخة الحالية للمراجعة.', 409, 'DOCUMENT_SUPERSEDED');
+    }
     let notification = null;
 
     // Check under the row lock so a repeated decision keeps the original reviewer and audit entry.
@@ -1295,7 +1334,7 @@ const reviewDriverDocument = async (
     const { rows: fullRows } = await client.query(
       `
       SELECT
-        dd.document_id,
+        dd.document_id, ${currentDocumentSql},
         dd.driver_id,
         dd.vehicle_id,
         v.plate_number,
@@ -1307,7 +1346,7 @@ const reviewDriverDocument = async (
         dd.verified_by,
         vu.full_name AS verifier_name,
         dd.verified_at,
-        dd.expiry_date,
+        dd.expiry_date::text AS expiry_date,
         dd.created_at,
         dd.updated_at
       FROM driver_documents dd
@@ -1464,60 +1503,48 @@ const updateVehicleStatus = async (adminId, vehicleId, { status }, req = null) =
       }
     }
 
-    await client.query('UPDATE vehicles SET status = $1 WHERE vehicle_id = $2', [
-      nextStatus,
-      numericVehicleId
-    ]);
+    if (oldVehicle.status !== nextStatus) {
+      await client.query('UPDATE vehicles SET status = $1 WHERE vehicle_id = $2', [
+        nextStatus,
+        numericVehicleId
+      ]);
 
-    // إذا لم يعد لدى السائق أي مركبة نشطة وكان في حالة online نحوله تلقائياً إلى offline
-    if (nextStatus !== VEHICLE_STATUS.ACTIVE) {
-      const { rows: remainingActive } = await client.query(
-        'SELECT EXISTS (SELECT 1 FROM vehicles WHERE driver_id = $1 AND status = $2) AS has_active',
-        [ownerDriverId, VEHICLE_STATUS.ACTIVE]
-      );
-
-      if (!remainingActive[0]?.has_active) {
-        await client.query(
-          `
-          UPDATE drivers
-          SET availability_status = $1
-          WHERE user_id = $2 AND availability_status = $3
-          `,
-          [DRIVER_AVAILABILITY.OFFLINE, ownerDriverId, DRIVER_AVAILABILITY.ONLINE]
+      // إذا لم يعد لدى السائق أي مركبة نشطة وكان في حالة online نحوله تلقائياً إلى offline
+      if (nextStatus !== VEHICLE_STATUS.ACTIVE) {
+        const { rows: remainingActive } = await client.query(
+          'SELECT EXISTS (SELECT 1 FROM vehicles WHERE driver_id = $1 AND status = $2) AS has_active',
+          [ownerDriverId, VEHICLE_STATUS.ACTIVE]
         );
-      }
-    }
 
-    await logAdminAction(
-      {
-        adminId: numericAdminId,
-        actionType: 'UPDATE_VEHICLE_STATUS',
-        targetTable: 'vehicles',
-        targetId: numericVehicleId,
-        oldData: { status: oldVehicle.status },
-        newData: { driver_id: ownerDriverId, status: nextStatus },
-        req
-      },
-      client
-    );
+        if (!remainingActive[0]?.has_active) {
+          await client.query(
+            `
+            UPDATE drivers
+            SET availability_status = $1
+            WHERE user_id = $2 AND availability_status = $3
+            `,
+            [DRIVER_AVAILABILITY.OFFLINE, ownerDriverId, DRIVER_AVAILABILITY.ONLINE]
+          );
+        }
+      }
+
+      await logAdminAction(
+        {
+          adminId: numericAdminId,
+          actionType: 'UPDATE_VEHICLE_STATUS',
+          targetTable: 'vehicles',
+          targetId: numericVehicleId,
+          oldData: { status: oldVehicle.status },
+          newData: { driver_id: ownerDriverId, status: nextStatus },
+          req
+        },
+        client
+      );
+    }
 
     const { rows: fullRows } = await client.query(
       `
-      SELECT
-        v.vehicle_id,
-        v.driver_id,
-        v.category_id,
-        vc.category_code,
-        vc.category_name,
-        v.plate_number,
-        v.make,
-        v.model,
-        v.manufacture_year,
-        v.color,
-        v.capacity,
-        v.status,
-        v.created_at,
-        v.updated_at
+      SELECT v.*, vc.category_code, vc.category_name
       FROM vehicles v
       JOIN vehicle_categories vc ON vc.category_id = v.category_id
       WHERE v.vehicle_id = $1
@@ -1543,8 +1570,10 @@ const updateVehicleAsAdmin = async (adminId, vehicleId, payload, req = null) => 
     const old = found[0];
     const changes = [];
     const values = [];
-    if (payload.category_id !== undefined || payload.category_code !== undefined) {
-      const category = await resolveVehicleCategoryId(client, payload);
+    const changeCategory = payload.category_id !== undefined || payload.category_code !== undefined;
+    const category = await resolveVehicleCategoryId(client, changeCategory ? payload : old);
+    validateVehicleCapacity(payload.capacity ?? old.capacity, category);
+    if (changeCategory) {
       values.push(category.category_id);
       changes.push(`category_id = $${values.length}`);
     }

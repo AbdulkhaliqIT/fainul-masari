@@ -14,6 +14,11 @@ app.use(helmet({
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   contentSecurityPolicy: {
     directives: {
+      // The isolated HTTP LAN server does not terminate TLS. Keep Helmet's
+      // upgrade directive for production and all other deployments.
+      ...((env.isDevelopment || env.nodeEnv === 'test') &&
+        /^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(env.host)
+        ? { upgradeInsecureRequests: null } : {}),
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://cdn.jsdelivr.net", "https://cdn.tailwindcss.com", "https://unpkg.com"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net", "https://cdn.tailwindcss.com", "https://unpkg.com", "https://fonts.googleapis.com"],

@@ -84,7 +84,7 @@ const getUserAuthProfileById = async (userId, executor = db) => {
       p.total_completed_rides AS passenger_completed_rides,
       (d.user_id IS NOT NULL) AS has_driver,
       d.license_number,
-      d.license_expiry,
+      d.license_expiry::text AS license_expiry,
       d.approval_status AS driver_approval_status,
       d.availability_status AS driver_availability_status,
       d.rating_avg AS driver_rating_avg,

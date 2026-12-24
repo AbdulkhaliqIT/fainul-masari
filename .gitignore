@@ -7,3 +7,7 @@ build/
 *.apk
 .env
 **/.env
+.admin-review/
+.masari-local-run/
+admin_dashboard/dist/
+*.bundle

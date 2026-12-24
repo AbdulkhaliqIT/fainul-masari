@@ -98,16 +98,20 @@ class PassengerActiveRideScreen extends StatelessWidget {
           final dropoffLng =
               ride?.dropoffLongitude ?? pending!.dropoffLongitude;
 
-          final distText = rideCtrl.formattedLiveDistanceArabic;
-          final etaText = rideCtrl.formattedLiveEtaArabic;
-          final arrivedBanner = rideCtrl.isDriverArrivedNearby.value ||
+          final live = rideCtrl.hasLiveFix;
+          final last = rideCtrl.lastDriverLocationTime.value?.toLocal();
+          final distText = live ? rideCtrl.formattedLiveDistanceArabic : '';
+          final etaText = live ? rideCtrl.formattedLiveEtaArabic : '';
+          final arrivedBanner = (live && rideCtrl.isDriverArrivedNearby.value) ||
               ride?.rideStatus == 'arriving';
 
           final hudText = (distText.isNotEmpty && etaText.isNotEmpty)
               ? '$distText • $etaText'
               : isWaiting
                   ? 'جارٍ مطابقة طلبك مع أقرب سائق متاح في إب...'
-                  : 'بانتظار الإحداثية الحية من جهاز السائق...';
+                  : !rideCtrl.trackingConnected
+                      ? 'التتبع غير متصل'
+                      : last != null ? 'موقع قديم' : 'بانتظار موقع السائق...';
 
           return ListView(
             padding: const EdgeInsets.all(16),
@@ -220,6 +224,12 @@ class PassengerActiveRideScreen extends StatelessWidget {
               ],
 
               // 3. الخريطة الحية مع موقع السائق المتحرك والمسار الديناميكي
+              if (!isWaiting) ...[
+                Text(last == null
+                    ? hudText
+                    : '${live ? "آخر رصد" : "آخر موقع معروف"} • ${last.toString().substring(11, 19)}'),
+                const Text('الخط والمسافة للتقريب، وقد يختلف مسار الطريق'),
+              ],
               IbbInteractiveMap(
                 centerLatitude: rideCtrl.liveDriverLat.value ?? pickupLat,
                 centerLongitude: rideCtrl.liveDriverLng.value ?? pickupLng,
@@ -227,8 +237,8 @@ class PassengerActiveRideScreen extends StatelessWidget {
                 pickupLongitude: pickupLng,
                 dropoffLatitude: dropoffLat,
                 dropoffLongitude: dropoffLng,
-                driverLatitude: rideCtrl.liveDriverLat.value,
-                driverLongitude: rideCtrl.liveDriverLng.value,
+                driverLatitude: live ? rideCtrl.liveDriverLat.value : null,
+                driverLongitude: live ? rideCtrl.liveDriverLng.value : null,
                 driverHeading: rideCtrl.liveDriverHeading.value,
                 activeRideStatus: ride?.rideStatus,
                 topPlaceLabel: (distText.isNotEmpty && etaText.isNotEmpty)
@@ -577,7 +587,7 @@ class PassengerActiveRideScreen extends StatelessWidget {
             ? 'المركبة: ${ride.vehicleSummary} — اللوحة: ${ride.plateNumber}'
             : '',
       )
-      ..writeln('الموقع الحي على الخريطة: $mapsUrl');
+      ..writeln('${rideCtrl.liveDriverLat.value == null ? "نقطة الانطلاق" : "آخر موقع معروف للسائق"} على الخريطة $mapsUrl');
 
     final finalMessage = shareText.toString().trim();
 

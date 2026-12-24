@@ -2,6 +2,7 @@
 
 class DriverDocumentModel {
   final int documentId;
+  final bool isCurrent;
   final int driverId;
   final int? vehicleId;
   final String? plateNumber;
@@ -15,6 +16,7 @@ class DriverDocumentModel {
 
   const DriverDocumentModel({
     required this.documentId,
+    this.isCurrent = true,
     required this.driverId,
     this.vehicleId,
     this.plateNumber,
@@ -30,6 +32,7 @@ class DriverDocumentModel {
   factory DriverDocumentModel.fromJson(Map<String, dynamic> json) {
     return DriverDocumentModel(
       documentId: _toInt(json['document_id']),
+      isCurrent: json['is_current'] != false,
       driverId: _toInt(json['driver_id']),
       vehicleId: json['vehicle_id'] != null ? _toInt(json['vehicle_id']) : null,
       plateNumber: json['plate_number']?.toString(),

@@ -37,6 +37,28 @@ class DriverHomeController extends GetxController {
   final RxString locationStatusText = 'متمركز افتراضياً على مدينة إب'.obs;
   final RxList<OnlineDriverPin> otherOnlineDrivers = <OnlineDriverPin>[].obs;
 
+  final observedAt = Rxn<DateTime>();
+  final hasFreshLocation = false.obs;
+  Timer? _expiry;
+  int _gpsGeneration = 0;
+  DateTime? _lastAutomaticSend;
+
+  static bool usableFix(double lat, double lng, DateTime? at, DateTime now) =>
+      lat.isFinite && lng.isFinite && lat.abs() <= 90 && lng.abs() <= 180 &&
+      (lat != 0 || lng != 0) && at != null &&
+      !at.isBefore(now.subtract(const Duration(minutes: 1))) &&
+      !at.isAfter(now.add(const Duration(minutes: 1)));
+
+  void _recordFix(DateTime at) {
+    observedAt.value = at;
+    hasFreshLocation.value = true;
+    _expiry?.cancel();
+    _expiry = Timer(at.add(const Duration(minutes: 1)).difference(DateTime.now()), () {
+      hasFreshLocation.value = false;
+      locationStatusText.value = 'آخر موقع قديم، بانتظار رصد جديد';
+    });
+  }
+
   Timer? _locationTimer;
   StreamSubscription<Position>? _gpsSubscription;
 
@@ -61,11 +83,16 @@ class DriverHomeController extends GetxController {
   void onClose() {
     _stopPeriodicLocationBroadcast();
     _stopLiveGpsStream();
+    _expiry?.cancel();
     super.onClose();
   }
 
   /// تحديث الإحداثيات عند النقر على الخريطة التفاعلية (وحساب الاتجاه heading تلقائياً)
   void updatePinFromMap(double newLat, double newLng) {
+    final now = DateTime.now();
+    if (!usableFix(newLat, newLng, now, now)) return;
+    _recordFix(now);
+    currentSpeedKmh.value = 0;
     final prevLat = currentLat.value;
     final prevLng = currentLng.value;
     if ((newLat - prevLat).abs() > 0.00001 || (newLng - prevLng).abs() > 0.00001) {
@@ -78,6 +105,9 @@ class DriverHomeController extends GetxController {
 
   /// إعادة التمركز على وسط مدينة إب
   void recenterOnIbb() {
+    observedAt.value = null;
+    hasFreshLocation.value = false;
+    _expiry?.cancel();
     currentLat.value = defaultIbbLat;
     currentLng.value = defaultIbbLng;
     currentHeading.value = 0.0;
@@ -107,8 +137,6 @@ class DriverHomeController extends GetxController {
       if (newStatus == 'online') {
         _startPeriodicLocationBroadcast();
         unawaited(_startLiveGpsStream());
-        // إرسال فوري للموقع بمجرد التحول إلى متصل
-        unawaited(sendLocationNow(manual: false, tryGps: true));
         if (Get.isRegistered<RideController>()) {
           unawaited(Get.find<RideController>().onDriverWentOnline());
         }
@@ -142,99 +170,71 @@ class DriverHomeController extends GetxController {
   }
 
   /// إرسال الموقع اللحظي عبر Socket.IO مباشرة مع احتياطي HTTP (PUT /api/v1/drivers/me/location)
-  Future<void> sendLocationNow({
-    bool manual = true,
-    bool tryGps = false,
-  }) async {
-    if (isUpdatingLocation.value) return;
-    isUpdatingLocation.value = true;
-
-    try {
-      if (tryGps) {
-        await _tryReadDeviceGps();
-      }
-
-      // ضمان أن heading ضمن النطاق [0, 360) المطابق لـ driver.validator.js
-      final normalizedHeading = double.parse(
-        ((currentHeading.value % 360) + 360).remainder(360).toStringAsFixed(1),
-      );
-
-      final activeRideId = Get.isRegistered<RideController>()
-          ? Get.find<RideController>().activeRide.value?.rideId
-          : null;
-
-      // 1. البث المباشر عبر Socket.IO أولاً لتفادي أخطاء/تأخير HTTP
-      final sentViaSocket = !manual && _socketService.sendDriverLocation(
-        rideId: activeRideId,
-        latitude: currentLat.value,
-        longitude: currentLng.value,
-        heading: normalizedHeading,
-        speedKmh: currentSpeedKmh.value,
-      );
-
-      // 2. احتياطي HTTP عند انقطاع Socket أو عند الإرسال اليدوي
-      if (!sentViaSocket) {
-        await _dioClient.put(
-          ApiEndpoints.driverLocation,
-          data: {
-            'latitude': currentLat.value,
-            'longitude': currentLng.value,
-            'heading': normalizedHeading,
-          },
-        );
-      }
-
-      lastLocationSyncedAt.value = DateTime.now();
-      locationSyncCount.value += 1;
-      locationStatusText.value = sentViaSocket
-          ? 'بث حي عبر Socket.IO (${_formatTime(lastLocationSyncedAt.value!)})'
-          : 'تمت المزامنة مع السيرفر (${_formatTime(lastLocationSyncedAt.value!)})';
-
-      if (manual) {
-        _showSuccessSnackbar(
-          'تم إرسال الموقع بنجاح (${currentLat.value.toStringAsFixed(4)}, ${currentLng.value.toStringAsFixed(4)})',
-        );
-      }
-    } catch (error) {
-      if (manual) {
-        _showErrorSnackbar(DioClient.extractErrorMessage(error));
-      } else {
-        locationStatusText.value = 'جارٍ إعادة مزامنة الموقع تلقائياً...';
-      }
-    } finally {
-      isUpdatingLocation.value = false;
+  Future<void> sendLocationNow({bool manual = true}) async {
+    if (isClosed || isUpdatingLocation.value || (!isOnline && !isOnTrip)) return;
+    final at = observedAt.value;
+    final lat = currentLat.value;
+    final lng = currentLng.value;
+    if (at == null || !usableFix(lat, lng, at, DateTime.now())) {
+      if (manual) _showInfoSnackbar('حدّد نقطة جديدة أو فعّل الموقع أولاً');
+      return;
     }
-  }
-
-  /// محاولة قراءة موقع GPS الحقيقي بلطف دون تعطيل العمل على المتصفح
-  Future<void> _tryReadDeviceGps() async {
-    try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return;
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
+    if (lastLocationSyncedAt.value != null && !at.isAfter(lastLocationSyncedAt.value!)) {
+      if (manual) _showInfoSnackbar('أُرسل هذا الرصد مسبقًا');
+      return;
+    }
+    final ride = Get.isRegistered<RideController>() ? Get.find<RideController>() : null;
+    final rideId = ride?.activeRide.value?.rideId;
+    if (isOnTrip && rideId == null) return;
+    if (!manual) {
+      final now = DateTime.now();
+      if (_lastAutomaticSend != null &&
+          now.difference(_lastAutomaticSend!) < const Duration(seconds: 1)) {
         return;
       }
-
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.medium,
-          timeLimit: Duration(seconds: 4),
-        ),
+      _lastAutomaticSend = now;
+    }
+    isUpdatingLocation.value = true;
+    final heading = double.parse(currentHeading.value.toStringAsFixed(1)) % 360;
+    try {
+      final viaSocket = !manual && await _socketService.sendDriverLocation(
+        observedAt: at, rideId: rideId, latitude: lat, longitude: lng,
+        heading: heading, speedKmh: currentSpeedKmh.value,
       );
-
-      currentLat.value = double.parse(pos.latitude.toStringAsFixed(6));
-      currentLng.value = double.parse(pos.longitude.toStringAsFixed(6));
-      if (pos.heading.isFinite && pos.heading >= 0 && pos.heading < 360) {
-        currentHeading.value = double.parse(pos.heading.toStringAsFixed(1));
+      if (isClosed || (!isOnline && !isOnTrip) ||
+          rideId != ride?.activeRide.value?.rideId) {
+        return;
       }
-    } catch (_) {
-      // في المتصفح أو عند رفض GPS نكمل بإحداثيات الخريطة التفاعلية
+      if (!viaSocket) {
+        // Keep the original timestamp on fallback. A lost ACK must not create a second point.
+        await _dioClient.put(ApiEndpoints.driverLocation, data: {
+          'latitude': lat, 'longitude': lng, 'heading': heading,
+          'observed_at': at.toUtc().toIso8601String(),
+        });
+      }
+      if (isClosed) return;
+      lastLocationSyncedAt.value = at;
+      locationSyncCount.value++;
+      if (rideId != null && ride?.activeRide.value?.rideId == rideId) {
+        ride!.rideLocationBroadcastCount.value++;
+      }
+      locationStatusText.value = 'آخر رصد مؤكد ${_formatTime(at.toLocal())}';
+      if (manual) _showSuccessSnackbar('تم إرسال الموقع بنجاح');
+    } catch (error) {
+      if (isClosed) return;
+      if (error is DioException && error.response?.statusCode == 409) {
+        if (observedAt.value == at) {
+          observedAt.value = null;
+          hasFreshLocation.value = false;
+          _expiry?.cancel();
+          locationStatusText.value = 'الرصد قديم أو مكرر، بانتظار موقع جديد';
+        }
+        return;
+      }
+      if (manual) _showErrorSnackbar(DioClient.extractErrorMessage(error));
+      locationStatusText.value = 'تعذر تأكيد المزامنة، بانتظار اتصال أو رصد جديد';
+    } finally {
+      isUpdatingLocation.value = false;
     }
   }
 
@@ -242,9 +242,9 @@ class DriverHomeController extends GetxController {
     _stopPeriodicLocationBroadcast();
     _locationTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (isOnline) {
-        sendLocationNow(manual: false, tryGps: false);
+        unawaited(sendLocationNow(manual: false));
         unawaited(fetchOnlineDriversLocations());
-      } else {
+      } else if (!isOnTrip) {
         _stopPeriodicLocationBroadcast();
       }
     });
@@ -273,9 +273,13 @@ class DriverHomeController extends GetxController {
   /// بدء التتبع التلقائي المباشر لحركة الـ GPS لتحريك الأيقونة الخضراء مع حركة السائق الفعلية
   Future<void> _startLiveGpsStream() async {
     _stopLiveGpsStream();
+    final generation = _gpsGeneration;
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return;
+      if (!serviceEnabled) {
+        locationStatusText.value = 'خدمة الموقع متوقفة، يمكنك تحديد نقطة يدويًا';
+        return;
+      }
 
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
@@ -283,8 +287,10 @@ class DriverHomeController extends GetxController {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
+        locationStatusText.value = 'إذن الموقع غير متاح، يمكنك تحديد نقطة يدويًا';
         return;
       }
+      if (generation != _gpsGeneration || isClosed) return;
 
       _gpsSubscription = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
@@ -292,6 +298,12 @@ class DriverHomeController extends GetxController {
           distanceFilter: 5,
         ),
       ).listen((pos) {
+        if (isClosed || generation != _gpsGeneration || (!isOnline && !isOnTrip)) return;
+        if (!usableFix(pos.latitude, pos.longitude, pos.timestamp, DateTime.now()) ||
+            (observedAt.value != null && !pos.timestamp.isAfter(observedAt.value!))) {
+          return;
+        }
+        _recordFix(pos.timestamp);
         final prevLat = currentLat.value;
         final prevLng = currentLng.value;
         final newLat = double.parse(pos.latitude.toStringAsFixed(6));
@@ -311,7 +323,13 @@ class DriverHomeController extends GetxController {
           currentSpeedKmh.value =
               double.parse((pos.speed * 3.6).toStringAsFixed(1));
         }
-        locationStatusText.value = 'تتبع GPS حي نشط';
+        locationStatusText.value = pos.accuracy.isFinite && pos.accuracy > 0
+            ? 'رصد GPS جديد، الدقة ±${pos.accuracy.round()} م'
+            : 'رصد GPS جديد دون تقدير للدقة';
+        if (isOnline && (lastLocationSyncedAt.value == null ||
+            pos.timestamp.difference(lastLocationSyncedAt.value!) >= const Duration(seconds: 10))) {
+          unawaited(sendLocationNow(manual: false));
+        }
 
         if (Get.isRegistered<RideController>()) {
           final rideCtrl = Get.find<RideController>();
@@ -320,14 +338,22 @@ class DriverHomeController extends GetxController {
             rideCtrl.emitActiveRideLocationNow();
           }
         }
-      }, onError: (_) {});
+      }, onError: (_) {
+        locationStatusText.value = 'تعذر استقبال الموقع، تحقق من الإذن وخدمة الموقع';
+      });
     } catch (_) {
       // في المتصفح أو عند تعطيل GPS نكمل بسلاسة بدون أخطاء
     }
   }
 
   void _stopLiveGpsStream() {
+    _gpsGeneration++;
     _gpsSubscription?.cancel();
+    _expiry?.cancel();
+    observedAt.value = null;
+    hasFreshLocation.value = false;
+    // Keep the acknowledged time across an offline/online toggle. A device may
+    // return its previous fix when the stream starts again.
     _gpsSubscription = null;
   }
 

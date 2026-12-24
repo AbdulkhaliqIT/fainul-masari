@@ -57,6 +57,7 @@ class ProfileController extends GetxController {
   }) async {
     if (isSavingProfile.value) return false;
     isSavingProfile.value = true;
+    var personalSaved = false;
 
     try {
       await _dioClient.patch(
@@ -68,6 +69,7 @@ class ProfileController extends GetxController {
         },
       );
 
+      personalSaved = true;
       await _dioClient.patch(
         ApiEndpoints.driverMe,
         data: {
@@ -80,7 +82,13 @@ class ProfileController extends GetxController {
       _showSuccess('تم تحديث بيانات الملف الشخصي ورخصة القيادة بنجاح');
       return true;
     } catch (error) {
-      _showError(DioClient.extractErrorMessage(error));
+      final message = DioClient.extractErrorMessage(error);
+      if (personalSaved) {
+        await _authController.refreshDriverStatus(showFeedback: false);
+      }
+      if (!isClosed) {
+        _showError(personalSaved ? 'حُفظت البيانات الشخصية وتعذر تأكيد تعديل الرخصة. $message' : message);
+      }
       return false;
     } finally {
       isSavingProfile.value = false;

@@ -577,7 +577,7 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                   TileLayer(
                     key: ValueKey('$_tileStyle-$_isNightActive-$tileRevision'),
                     urlTemplate: _tileUrl,
-                    userAgentPackageName: 'com.masari.driver',
+                    userAgentPackageName: 'com.example.masari_driver',
                     maxNativeZoom: _isSatellite ? 21 : 19,
                     maxZoom: 21.0,
                     tileDimension: 256,
@@ -601,9 +601,13 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
                   ),
                   if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
                   MarkerLayer(markers: markers),
-                  SimpleAttributionWidget(
-                    alignment: Alignment.bottomLeft,
-                    source: Text(_isSatellite ? _satelliteAttribution : 'OpenStreetMap contributors'),
+                  SafeArea(
+                    child: SimpleAttributionLayer.singleLink(
+                      alignment: Alignment.bottomLeft,
+                      showFlutterMapPrefix: true,
+                      backgroundColor: Theme.of(context).colorScheme.surface,
+                      text: _isSatellite ? '© $_satelliteAttribution' : '© OpenStreetMap contributors',
+                    ),
                   ),
                 ],
               ),
@@ -736,7 +740,7 @@ class _IbbInteractiveMapState extends State<IbbInteractiveMap> {
               ),
             if (widget.remainingDistanceText != null)
               Positioned(
-                bottom: 10,
+                bottom: 34,
                 left: 10,
                 right: 10,
                 child: Center(

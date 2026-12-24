@@ -259,7 +259,7 @@ class _BookRideTab extends StatelessWidget {
                 },
                 bottomHudText: estimate != null
                     ? '${estimate.distanceKm.toStringAsFixed(1)} كم • ${estimate.durationMinutes} دقيقة • ${estimate.estimatedFare.toStringAsFixed(0)} ريال'
-                    : '${rideCtrl.onlineDrivers.length} سائق متاح بالقرب منك في إب',
+                    : '${rideCtrl.onlineDrivers.length} سائق متاح • المواقع تقريبية',
                 cameraMoveTrigger: rideCtrl.cameraRecenterTrigger.value,
                 showCenterPinSelector: mode != SelectionMode.locked,
                 centerPinButtonLabel: mode == SelectionMode.pickup

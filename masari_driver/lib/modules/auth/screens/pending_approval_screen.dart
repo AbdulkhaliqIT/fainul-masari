@@ -111,8 +111,14 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen> {
         ('وثيقة التأمين', _submitted(insurance), _documentState(insurance)),
       ];
       final completed = items.where((item) => item.$2).length;
-      final rejected = [license, identity, registration, insurance]
-          .whereType<DriverDocumentModel>().where((doc) => doc.verificationStatus == 'rejected');
+      final rejected = _profile.documents.where((doc) =>
+          doc.isCurrent && doc.verificationStatus == 'rejected');
+      final vehicleState = switch (vehicle?.status) {
+        'active' => 'مفعّلة',
+        'suspended' => 'موقوفة',
+        'under_maintenance' => 'قيد الصيانة',
+        _ => 'غير مفعّلة',
+      };
       return Center(child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
         child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 520),
@@ -128,11 +134,16 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen> {
                 const SizedBox(height: 8),
                 Text('حالة الحساب: ${user?.status == 'active' ? 'نشط' : user?.status ?? label} · اعتماد السائق: $label'),
                 const SizedBox(height: 8),
+                if (vehicle != null)
+                  Text('المركبة ${vehicle.plateNumber} · $vehicleState',
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
                 Text(state == 'rejected'
                     ? 'راجع سبب القرار واستكمل البيانات أو أعد تقديم الوثائق المرفوضة.'
                     : state == 'suspended'
                       ? 'حالة العمل معلّقة. يمكنك مراجعة ملفك وقرار الإدارة.'
-                      : 'استكمل بياناتك ومركبتك ووثائقك لتتمكن الإدارة من مراجعة الملف. استقبال الرحلات يتطلب اعتماد حسابك وتفعيل مركبة.'),
+                      : completed == items.length
+                        ? 'اكتمل التقديم. انتظر قرار الإدارة بشأن الحساب والمركبة.'
+                        : 'استكمل بياناتك ومركبتك ووثائقك للمراجعة. استقبال الرحلات يتطلب اعتماد حسابك وتفعيل مركبة.'),
                 if (_profile.approvalReason.value case final reason?)
                   Padding(padding: const EdgeInsets.only(top: 8), child: Text('سبب قرار الإدارة: $reason')),
               ]),
@@ -146,24 +157,28 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen> {
                   const LinearProgressIndicator(),
                 if (_profile.profileError.value.isNotEmpty)
                   Text('تعذر تحديث الملف: ${_profile.profileError.value}', style: const TextStyle(color: Colors.red)),
-                if (_profile.profileLoaded.value) ...[
+                if (_profile.profileLoaded.value && _profile.profileError.value.isEmpty) ...[
                   Text('$completed من ${items.length} عناصر مقدمة'),
                   const SizedBox(height: 8), LinearProgressIndicator(value: completed / items.length),
                   const SizedBox(height: 8),
-                  const Text('يُحسب من البيانات الشخصية، مركبة واحدة، ووثائق الرخصة والهوية والاستمارة والتأمين. التقديم يختلف عن اعتماد المدير.',
+                  const Text('لكل بند نقطة. نحتسب أحدث نسخة سارية غير مرفوضة، واستمارة وتأمين المركبة نفسها. اكتمال التقديم لا يعني اعتماد الحساب.',
                     style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
                   for (final item in items) ListTile(
                     dense: true, contentPadding: EdgeInsets.zero,
                     leading: Icon(item.$2 ? Icons.check_circle_outline : Icons.info_outline,
                         color: item.$2 ? const Color(0xFF0F766E) : const Color(0xFFB45309)),
-                    title: Text(item.$1), trailing: Text(item.$3),
+                    title: Text(item.$1),
+                    trailing: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .32),
+                      child: Text(item.$3, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    ),
                   ),
                 ],
                 if (rejected.isNotEmpty) ...[
                   const Divider(),
                   const Text('وثائق تحتاج إعادة تقديم', style: TextStyle(fontWeight: FontWeight.bold)),
                   for (final doc in rejected)
-                    Text('وثيقة #${doc.documentId}: ${doc.rejectionReason ?? 'راجع قرار الإدارة'}',
+                    Text('وثيقة #${doc.documentId}${doc.plateNumber == null ? '' : ' • ${doc.plateNumber}'}: ${doc.rejectionReason ?? 'راجع قرار الإدارة'}',
                         style: const TextStyle(color: Color(0xFFDC2626))),
                   TextButton(onPressed: () => _open(const DriverDocumentsScreen()), child: const Text('إعادة تقديم الوثائق')),
                 ],
@@ -172,10 +187,13 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen> {
             const SizedBox(height: 14),
             OutlinedButton.icon(onPressed: () => _open(const DriverProfileScreen()),
                 icon: const Icon(Icons.person_outline), label: const Text('استكمال البيانات الشخصية')),
+            const SizedBox(height: 8),
             OutlinedButton.icon(onPressed: () => _open(const VehiclesScreen()),
                 icon: const Icon(Icons.directions_car_outlined), label: const Text('إدارة المركبات')),
+            const SizedBox(height: 8),
             FilledButton.icon(onPressed: () => _open(const DriverDocumentsScreen()),
                 icon: const Icon(Icons.upload_file), label: const Text('رفع الوثائق')),
+            const SizedBox(height: 8),
             OutlinedButton.icon(onPressed: _auth.isRefreshingStatus.value ? null : _refresh,
                 icon: const Icon(Icons.refresh), label: const Text('تحديث الحالة')),
             TextButton.icon(onPressed: _auth.isLoading.value ? null : _auth.logout,

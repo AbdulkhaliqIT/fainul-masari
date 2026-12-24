@@ -127,8 +127,10 @@ const registerTrackingHandlers = (io, socket) => {
         } });
       }
       const rideId = Number(payload.rideId ?? payload.ride_id);
-      const lat = Number(payload.lat ?? payload.latitude);
-      const lng = Number(payload.lng ?? payload.longitude);
+      const rawLat = payload.lat ?? payload.latitude;
+      const rawLng = payload.lng ?? payload.longitude;
+      const lat = Number(rawLat);
+      const lng = Number(rawLng);
       const heading =
         payload.heading !== undefined && payload.heading !== null ? Number(payload.heading) : null;
       const speed =
@@ -141,6 +143,11 @@ const registerTrackingHandlers = (io, socket) => {
       const observedTime = Date.parse(observedAt);
 
       if (
+        [rawLat, rawLng].some(value => typeof value !== 'number' &&
+          (typeof value !== 'string' || !value.trim())) ||
+        (lat === 0 && lng === 0) ||
+        (heading !== null && (!Number.isFinite(heading) || heading < 0 || heading >= 360)) ||
+        (speed !== null && (!Number.isFinite(speed) || speed < 0)) ||
         !Number.isFinite(lat) ||
         lat < -90 ||
         lat > 90 ||
@@ -157,6 +164,12 @@ const registerTrackingHandlers = (io, socket) => {
         });
       }
 
+      if (observedTime < Date.now() - 60000) {
+        return replyAck(ack, { success: false, error: {
+          code: 'STALE_LOCATION', message: 'انتهت صلاحية رصد الموقع'
+        } });
+      }
+
       // إذا لم يُرسل ride_id (السائق متصل فقط بدون رحلة)، نحدّث driver_realtime_locations مباشرة
       if (!Number.isInteger(rideId) || rideId <= 0) {
         const { rows } = await db.query(
@@ -165,7 +178,7 @@ const registerTrackingHandlers = (io, socket) => {
             driver_id, current_latitude, current_longitude, heading, updated_at
           )
           SELECT user_id, $2, $3, $4, $5
-          FROM drivers WHERE user_id = $1 AND approval_status = 'approved'
+          FROM drivers WHERE user_id = $1 AND approval_status = 'approved' AND availability_status <> 'offline'
           ON CONFLICT (driver_id) DO UPDATE
           SET current_latitude  = EXCLUDED.current_latitude,
               current_longitude = EXCLUDED.current_longitude,
@@ -178,16 +191,21 @@ const registerTrackingHandlers = (io, socket) => {
         );
         if (!rows.length) {
           const { rows: drivers } = await db.query(
-            'SELECT 1 FROM drivers WHERE user_id = $1 AND approval_status = \'approved\'',
+            "SELECT availability_status FROM drivers WHERE user_id = $1 AND approval_status = 'approved'",
             [socket.user.userId]
           );
+          if (drivers[0]?.availability_status === 'offline') {
+            return replyAck(ack, { success: false, error: { code: 'DRIVER_OFFLINE', message: 'السائق غير متاح' } });
+          }
           return replyAck(ack, { success: false, error: drivers.length
             ? { code: 'STALE_LOCATION', message: 'موقع أقدم أو مكرر؛ احتُفظ بآخر موقع معروف' }
             : { code: 'DRIVER_NOT_APPROVED', message: 'يتطلب بث الموقع اعتماد السائق' } });
         }
+        const location = { driver_id: socket.user.userId, lat, lng, heading, timestamp: rows[0].updated_at };
+        io.to('admin:live-map').emit('driver:location:update', location);
         return replyAck(ack, {
           success: true,
-          data: { driver_id: socket.user.userId, lat, lng, heading, timestamp: rows[0].updated_at }
+          data: location
         });
       }
 

@@ -1,5 +1,6 @@
 const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess } = require('../utils/apiResponse');
+const { getIo } = require('../sockets');
 const authService = require('../services/auth.service');
 
 const registerPassenger = asyncHandler(async (req, res) => {
@@ -13,6 +14,9 @@ const registerPassenger = asyncHandler(async (req, res) => {
 
 const registerDriver = asyncHandler(async (req, res) => {
   const result = await authService.registerDriver(req.body);
+  getIo()?.to('admin:drivers').emit('notification:new', {
+    data: { kind: 'driver_onboarding', action: 'driver_registered', driver_id: result.user.user_id }
+  });
   return sendSuccess(res, {
     statusCode: 201,
     message: 'تم تسجيل حساب السائق بنجاح وهو بانتظار اعتماد الإدارة',

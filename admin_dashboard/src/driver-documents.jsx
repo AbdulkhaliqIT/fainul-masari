@@ -99,6 +99,7 @@ export default function DriverDocument({record,driverName,onReviewed}) {
   const type = documentTypes[document.document_type] || document.document_type;
   const choosingRejection = decision === 'rejected';
   const canReview = can('documents.review');
+  const historical = record.is_current === false;
   const stored = document.file_url === `/api/v1/admin/documents/${document.document_id}/attachment`;
 
   const selectDecision = value => {
@@ -109,7 +110,7 @@ export default function DriverDocument({record,driverName,onReviewed}) {
   };
   const save = async event => {
     event.preventDefault();
-    if (locked.current || !decision || decision === document.verification_status) return;
+    if (locked.current || historical || !decision || decision === document.verification_status) return;
     const cleanReason = reason.trim();
     if (choosingRejection && !cleanReason) {
       setReasonError('اكتب سبب رفض الوثيقة قبل الحفظ.');
@@ -149,11 +150,12 @@ export default function DriverDocument({record,driverName,onReviewed}) {
       : <DocumentAttachment key={document.file_url} url={document.file_url} type={type}/>
       : <p>قراءة المرفق تتطلب صلاحية مراجعة الوثائق.</p>}
     <p className="text-sm text-gray-600 dark:text-gray-300">حالة اعتماد السائق تُدار بإجراء مستقل في تبويب السائقين.</p>
-    {canReview && <div className="flex flex-wrap gap-2">
+    {historical && <p role="status">نسخة سابقة محفوظة للتدقيق. افتح النسخة الحالية لاتخاذ قرار جديد.</p>}
+    {canReview && !historical && <div className="flex flex-wrap gap-2">
       <Button data-action="approved" disabled={busy || document.verification_status === 'approved'} onClick={() => selectDecision('approved')}>اعتماد الوثيقة</Button>
       <Button data-action="rejected" disabled={busy || document.verification_status === 'rejected'} onClick={() => selectDecision('rejected')}>رفض الوثيقة</Button>
     </div>}
-    {decision && <form id="document-review-form" noValidate onSubmit={save} className="space-y-3">
+    {!historical && decision && <form id="document-review-form" noValidate onSubmit={save} className="space-y-3">
       {choosingRejection ? <label className="block text-sm space-y-1">
         <span>سبب رفض الوثيقة (إلزامي)</span>
         <textarea name="rejection_reason" rows={3} required value={reason} readOnly={busy} className="modal-field-input w-full"

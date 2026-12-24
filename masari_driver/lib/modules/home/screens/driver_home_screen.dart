@@ -482,7 +482,6 @@ class DriverHomeScreen extends StatelessWidget {
                                 ? null
                                 : () => homeController.sendLocationNow(
                                       manual: true,
-                                      tryGps: false,
                                     ),
                             style: FilledButton.styleFrom(
                               minimumSize: const Size.fromHeight(46),

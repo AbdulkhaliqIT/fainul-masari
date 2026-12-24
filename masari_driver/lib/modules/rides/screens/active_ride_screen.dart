@@ -65,6 +65,7 @@ class ActiveRideScreen extends StatelessWidget {
 
           final stageInfo = _stageMetadata(ride.rideStatus);
           final isDropoffStage = ride.rideStatus == 'in_progress';
+          final fresh = homeController.hasFreshLocation.value;
           final liveDistanceMeters = GeoUtils.calculateDistanceMeters(
             homeController.currentLat.value,
             homeController.currentLng.value,
@@ -72,9 +73,9 @@ class ActiveRideScreen extends StatelessWidget {
             isDropoffStage ? ride.dropoffLongitude : ride.pickupLongitude,
           );
           final liveEta = GeoUtils.estimateEtaMinutes(liveDistanceMeters);
-          final isNearPickup = ride.rideStatus == 'accepted' &&
+          final isNearPickup = fresh && ride.rideStatus == 'accepted' &&
               liveDistanceMeters <= RideController.proximityThresholdMeters;
-          final isNearDropoff = ride.rideStatus == 'in_progress' &&
+          final isNearDropoff = fresh && ride.rideStatus == 'in_progress' &&
               liveDistanceMeters <= RideController.proximityThresholdMeters;
 
           return ListView(
@@ -117,7 +118,7 @@ class ActiveRideScreen extends StatelessWidget {
                         const Spacer(),
                         if (rideController.rideLocationBroadcastCount.value > 0)
                           Text(
-                            'بث حي (${rideController.rideLocationBroadcastCount.value})',
+                            'رصد مؤكد (${rideController.rideLocationBroadcastCount.value})',
                             style: const TextStyle(
                               color: Color(0xFFE2E8F0),
                               fontSize: 11.5,
@@ -214,6 +215,9 @@ class ActiveRideScreen extends StatelessWidget {
               ],
 
               // 2. الخريطة التفاعلية مع علامتي الراكب والوجهة وخط المسار المباشر والـ ETA
+              Text(fresh
+                  ? 'الخط والمسافة تقريبيان ولا يمثلان طريق الملاحة'
+                  : 'لا يوجد رصد حديث. حدّد موقعك أو فعّل GPS'),
               IbbInteractiveMap(
                 latitude: homeController.currentLat.value,
                 longitude: homeController.currentLng.value,
@@ -227,8 +231,8 @@ class ActiveRideScreen extends StatelessWidget {
                 dropoffLabel: 'الوجهة',
                 activeTarget: isDropoffStage ? 'dropoff' : 'pickup',
                 remainingDistanceText:
-                    GeoUtils.formatDistanceArabic(liveDistanceMeters),
-                etaMinutes: liveEta,
+                    fresh ? GeoUtils.formatDistanceArabic(liveDistanceMeters) : null,
+                etaMinutes: fresh ? liveEta : null,
                 isNearTarget: isNearPickup || isNearDropoff,
                 onSelectLocation: (lat, lng) {
                   homeController.updatePinFromMap(lat, lng);

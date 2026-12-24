@@ -454,7 +454,7 @@ const openApiSpec = {
       })
     },
     '/api/v1/drivers/me/documents': {
-      get: ep('Drivers, Vehicles & Documents', 'عرض وثائق السائق والمركبة المرفوعة'),
+      get: ep('Drivers, Vehicles & Documents', 'عرض سجل الوثائق. يحدد is_current النسخة الأحدث لكل نوع ومركبة، وتُرفض مراجعة نسخة سابقة بالرمز 409.'),
       post: ep('Drivers, Vehicles & Documents', 'رفع وثيقة جديدة للسائق أو المركبة', {
         permission: PERMISSIONS.DRIVER_DOCUMENTS_UPLOAD,
         status: 201,
@@ -463,7 +463,7 @@ const openApiSpec = {
           vehicle_id: { type: 'integer', nullable: true },
           document_number: { type: 'string' },
           file_url: { type: 'string', description: 'رابط مستضاف خارجيًا. أرسله فقط عند غياب file_base64.' },
-          file_base64: { type: 'string', format: 'byte', description: 'محتوى المرفق المحفوظ لدى مساري، بحد أقصى 4 ميغابايت قبل الترميز.' },
+          file_base64: { type: 'string', format: 'byte', description: 'الحد 4194304 بايت قبل الترميز. يُعاد معرّف النسخة المطابقة عند تكرار الرفع لنفس المالك والنوع والمركبة والبيانات.' },
           content_type: { type: 'string', enum: ['image/png', 'image/jpeg', 'application/pdf'], description: 'مطلوب عند إرسال file_base64.' },
           expiry_date: { type: 'string', format: 'date' }
         }

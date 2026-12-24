@@ -353,48 +353,25 @@ const listUserComplaints = async (userId) => {
  * 5. جلب مواقع السائقين المتصلين حالياً لعرضهم مباشرة على الخريطة الحية
  */
 const listOnlineDriversLocations = async (excludeUserId = null) => {
+  // Unassigned clients only need an anonymous, approximate availability map.
+  // Precise positions are restricted to the ride channel and authorized admin map.
   const { rows } = await db.query(
-    `
-    SELECT
-      d.user_id AS driver_id,
-      u.full_name,
-      d.availability_status,
-      loc.current_latitude AS latitude,
-      loc.current_longitude AS longitude,
-      loc.heading,
-      loc.updated_at,
-      v.plate_number,
-      v.make,
-      v.model
-    FROM driver_realtime_locations loc
-    JOIN drivers d ON d.user_id = loc.driver_id
-    JOIN users u ON u.user_id = d.user_id
-    LEFT JOIN LATERAL (
-      SELECT plate_number, make, model
-      FROM vehicles
-      WHERE driver_id = d.user_id AND status = 'active'
-      ORDER BY vehicle_id ASC
-      LIMIT 1
-    ) v ON TRUE
-    WHERE d.approval_status = 'approved'
-      AND d.availability_status IN ('online', 'on_trip')
-      AND ($1::BIGINT IS NULL OR d.user_id <> $1::BIGINT)
-    ORDER BY loc.updated_at DESC
-    LIMIT 100
-    `,
+    `SELECT round(loc.current_latitude::numeric, 2) AS latitude,
+            round(loc.current_longitude::numeric, 2) AS longitude
+       FROM driver_realtime_locations loc
+       JOIN drivers d ON d.user_id = loc.driver_id
+       JOIN users u ON u.user_id = d.user_id
+      WHERE d.approval_status = 'approved' AND u.status = 'active'
+        AND d.availability_status = 'online'
+        AND loc.updated_at BETWEEN now() - interval '60 seconds' AND now() + interval '60 seconds'
+        AND (loc.current_latitude <> 0 OR loc.current_longitude <> 0)
+        AND ($1::bigint IS NULL OR d.user_id <> $1::bigint)
+      ORDER BY loc.updated_at DESC LIMIT 100`,
     [excludeUserId ? Number(excludeUserId) : null]
   );
-
-  return rows.map((row) => ({
-    driver_id: Number(row.driver_id),
-    full_name: row.full_name,
-    availability_status: row.availability_status,
-    latitude: Number(row.latitude),
-    longitude: Number(row.longitude),
-    heading: row.heading !== null ? Number(row.heading) : 0,
-    plate_number: row.plate_number || null,
-    vehicle_label: row.make && row.model ? `${row.make} ${row.model}` : null,
-    updated_at: row.updated_at
+  return rows.map(row => ({
+    latitude: Number(row.latitude), longitude: Number(row.longitude),
+    availability_status: 'online', full_name: 'سائق متاح • موقع تقريبي'
   }));
 };
 

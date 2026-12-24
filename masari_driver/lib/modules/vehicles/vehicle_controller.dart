@@ -13,8 +13,9 @@ class VehicleController extends GetxController {
 
   final RxList<VehicleModel> vehicles = <VehicleModel>[].obs;
   final List<Worker> _workers = [];
-  final RxList<VehicleCategoryModel> categories =
-      <VehicleCategoryModel>[...VehicleCategoryModel.defaultCategories].obs;
+  final RxList<VehicleCategoryModel> categories = <VehicleCategoryModel>[].obs;
+  final categoryError = ''.obs;
+  int _revision = 0;
 
   final RxnInt defaultVehicleId = RxnInt();
   final RxBool isLoading = false.obs;
@@ -67,11 +68,13 @@ class VehicleController extends GetxController {
 
   /// جلب مركبات السائق الحالية من GET /api/v1/drivers/me/vehicles
   Future<void> fetchMyVehicles() async {
+    final revision = ++_revision;
     isLoading.value = true;
     try {
       final response = await _dioClient.get(ApiEndpoints.driverVehicles);
       final body = response.data as Map<String, dynamic>;
       final rawList = body['data'] as List<dynamic>? ?? const [];
+      if (isClosed || revision != _revision) return;
       vehicles.assignAll(
         rawList
             .whereType<Map<String, dynamic>>()
@@ -79,14 +82,15 @@ class VehicleController extends GetxController {
             .toList(),
       );
     } catch (error) {
-      _showError(DioClient.extractErrorMessage(error));
+      if (!isClosed && revision == _revision) _showError(DioClient.extractErrorMessage(error));
     } finally {
-      isLoading.value = false;
+      if (!isClosed && revision == _revision) isLoading.value = false;
     }
   }
 
-  /// جلب فئات المركبات من GET /api/v1/vehicle-categories مع بديل افتراضي
+  /// جلب فئات المركبات من GET /api/v1/vehicle-categories
   Future<void> fetchCategories() async {
+    categoryError.value = '';
     try {
       final response = await _dioClient.get(ApiEndpoints.vehicleCategories);
       final body = response.data as Map<String, dynamic>;
@@ -95,11 +99,10 @@ class VehicleController extends GetxController {
           .whereType<Map<String, dynamic>>()
           .map(VehicleCategoryModel.fromJson)
           .toList();
-      if (fetched.isNotEmpty) {
-        categories.assignAll(fetched);
-      }
-    } catch (_) {
-      // نحتفظ بالقائمة الافتراضية (1: اقتصادي، 2: مريح، 3: عائلي) عند تعذر الجلب
+      categories.assignAll(fetched);
+      if (fetched.isEmpty) categoryError.value = 'لا توجد فئات مركبات متاحة حاليًا';
+    } catch (error) {
+      categoryError.value = DioClient.extractErrorMessage(error);
     }
   }
 

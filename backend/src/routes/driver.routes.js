@@ -118,7 +118,8 @@ adminDriverRouter.patch(
   '/drivers/:id/approval',
   authenticate,
   (req, res, next) => {
-    const targetStatus = req.body?.approval_status;
+    const targetStatus = typeof req.body?.approval_status === 'string'
+      ? req.body.approval_status.trim() : null;
     const perm =
       targetStatus === DRIVER_APPROVAL.SUSPENDED
         ? PERMISSIONS.DRIVERS_SUSPEND

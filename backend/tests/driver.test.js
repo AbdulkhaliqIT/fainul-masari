@@ -210,6 +210,30 @@ describe('الدفعة الرابعة (Batch 4): إدارة السائقين و�
     assert.equal(d2AvailRes.body.error.code, 'DRIVER_ON_ACTIVE_TRIP');
   });
 
+  it('protects precise positions and preserves the last observation when GPS is invalid or stale', async () => {
+    const driver = await loginAs('driver1@masari.ye');
+    const passenger = await loginAs('sara@example.com');
+    const send = body => requestJson('/api/v1/drivers/me/location', {
+      method: 'PUT', headers: { Authorization: `Bearer ${driver.token}` }, body: JSON.stringify(body)
+    });
+    const reading = { latitude: 13.98473, longitude: 44.18362, observed_at: new Date().toISOString() };
+    const accepted = await send(reading);
+    assert.equal(accepted.status, 200);
+    for (const latitude of [0, '', null, false]) {
+      assert.equal((await send({ latitude, longitude: 0 })).status, 400);
+    }
+    assert.equal((await send(reading)).status, 409);
+    const last = await db.query('SELECT updated_at FROM driver_realtime_locations WHERE driver_id=$1', [driver.user.user_id]);
+    assert.equal(last.rows[0].updated_at.toISOString(), reading.observed_at);
+    const nearby = await requestJson('/api/v1/drivers/online-locations', {
+      headers: { Authorization: `Bearer ${passenger.token}` }
+    });
+    assert.equal(nearby.status, 200);
+    assert.ok(nearby.body.data.some(row => row.latitude === 13.98 && row.longitude === 44.18));
+    assert.ok(nearby.body.data.every(row => row.availability_status === 'online' &&
+      !('driver_id' in row) && !('plate_number' in row) && !('heading' in row)));
+  });
+
   it('تسجيل سائق جديد وإضافة مركبة ورفع وثائق مع التحقق من منع التحول لـ online قبل الاعتماد ومنع تكرار اللوحة والرخصة', async () => {
     const regRes = await requestJson('/api/v1/auth/register/driver', {
       method: 'POST',
@@ -583,6 +607,65 @@ describe('الدفعة الرابعة (Batch 4): إدارة السائقين و�
     assert.equal(profile.status, 200);
     assert.equal(profile.body.data.approval_status, DRIVER_APPROVAL.APPROVED);
     assert.equal(profile.body.data.documents.find(item => item.document_id === doc.document_id).file_url, doc.file_url);
+  });
+
+  it('يحفظ اليوم التقويمي، يحدّ السعة حسب الفئة ويحمي قرار النسخة السابقة', async () => {
+    const registered = await requestJson('/api/v1/auth/register/driver', {
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: 'Onboarding History', phone: '779930022', email: 'history-22@example.com',
+        password: 'Password@123', license_number: 'ONBOARD-22', license_expiry: '2031-01-01'
+      })
+    });
+    assert.equal(registered.status, 201);
+    const { user, tokens } = registered.body.data;
+    createdUserIds.push(user.user_id);
+    assert.equal(user.driver_profile.license_expiry, '2031-01-01');
+    const admin = await loginAs('admin@masari.ye');
+    const call = (path, method, body, token = tokens.access_token) => requestJson('/api/v1' + path, {
+      method, headers: { Authorization: 'Bearer ' + token }, body: JSON.stringify(body)
+    });
+    const car = { category_code: 'economy', plate_number: 'P3-HISTORY', make: 'Toyota', model: 'Yaris',
+      manufacture_year: 2024, color: 'White', capacity: 5 };
+    assert.equal((await call('/drivers/me/vehicles', 'POST', car)).status, 422);
+    const created = await call('/drivers/me/vehicles', 'POST', { ...car, category_code: 'family' });
+    assert.equal(created.status, 201);
+    const id = created.body.data.vehicle_id;
+    assert.equal((await call('/drivers/me/vehicles/' + id, 'PATCH', { category_code: 'economy' })).status, 422);
+    assert.equal((await call('/admin/vehicles/' + id, 'PATCH', { capacity: 8 }, admin.token)).status, 422);
+    const change = await call('/drivers/me/vehicles/' + id, 'PATCH', { category_code: 'economy', capacity: 4 });
+    assert.equal(change.body.data.capacity, 4);
+    const review = (docId, body) => call('/admin/documents/' + docId + '/review', 'PATCH', body, admin.token);
+    const bytes = Buffer.alloc(4 * 1024 * 1024);
+    bytes.set([255, 216, 255]);
+    const upload = content => call('/drivers/me/documents', 'POST', {
+      content_type: 'image/jpeg', document_type: 'insurance', vehicle_id: id,
+      file_base64: content.toString('base64'), expiry_date: '2031-01-01'
+    });
+    const original = await upload(bytes);
+    assert.equal(original.status, 201);
+    assert.equal(original.body.data.expiry_date, '2031-01-01');
+    const previous = original.body.data.document_id;
+    assert.equal((await review(previous, { verification_status: 'rejected', rejection_reason: 'Replace it' })).status, 200);
+    const next = await upload(bytes.subarray(0, 100));
+    assert.equal(next.body.data.is_current, true);
+    const stale = await review(previous, { verification_status: 'approved' });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error.code, 'DOCUMENT_SUPERSEDED');
+    const detailPath = '/admin/drivers/' + user.user_id;
+    const activate = () => call('/admin/vehicles/' + id + '/status', 'PATCH', { status: 'active' }, admin.token);
+    const approve = () => call(detailPath + '/approval', 'PATCH', { approval_status: 'approved' }, admin.token);
+    for (const fn of [activate, approve]) {
+      const pair = await Promise.all([fn(), fn()]);
+      assert.deepEqual(pair.map(res => res.status), [200, 200]);
+    }
+    const detail = (await call(detailPath, 'GET', undefined, admin.token)).body.data;
+    assert.equal(detail.license_expiry, '2031-01-01');
+    assert.equal(detail.documents.find(d => d.document_id === previous).is_current, false);
+    assert.equal(detail.documents.find(d => d.document_id === previous).rejection_reason, 'Replace it');
+    for (const action of ['APPROVE_DRIVER', 'UPDATE_VEHICLE_STATUS', 'REVIEW_DRIVER_DOCUMENT']) {
+      assert.equal(detail.audit_history.filter(row => row.action_type === action).length, 1);
+    }
   });
 
   it('Phase 3: pending driver, concurrent uploads, review history, private notifications and eligibility', async () => {

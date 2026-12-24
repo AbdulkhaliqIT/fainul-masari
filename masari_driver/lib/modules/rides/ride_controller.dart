@@ -45,6 +45,9 @@ class RideController extends GetxController {
 
   final Set<String> _alertedStages = <String>{};
 
+  Worker? _connectionWorker;
+  bool _disconnected = false;
+  bool _statusUncertain = false;
   Timer? _rideLocationTimer;
   Timer? _availableRequestsTimer;
   Future<void>? _availableRequestsFetch;
@@ -60,6 +63,18 @@ class RideController extends GetxController {
   void onInit() {
     super.onInit();
     _bindSocketCallbacks();
+    _connectionWorker = ever(_socketService.isConnected, (connected) {
+      if (!connected) {
+        _disconnected = true;
+      } else if (_disconnected) {
+        _disconnected = false;
+        if (activeRide.value != null) {
+          unawaited(_reconcileStatus(activeRide.value!));
+        } else if (acceptingRequestId.value == null) {
+          unawaited(recoverActiveRide());
+        }
+      }
+    });
     _availableRequestsTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (acceptingRequestId.value == null &&
           requestsLoadState.value != RideRequestsLoadState.failed) {
@@ -71,6 +86,7 @@ class RideController extends GetxController {
 
   @override
   void onClose() {
+    _connectionWorker?.dispose();
     _availableRequestsTimer?.cancel();
     _stopActiveRideLocationBroadcast();
     _socketService.clearActiveRideRoom();
@@ -260,6 +276,32 @@ class RideController extends GetxController {
     }
   }
 
+  // Resolve an ambiguous write from the original ride, including terminal states.
+  Future<void> _reconcileStatus(ActiveRideModel original) async {
+    try {
+      final response = await _dioClient.get(ApiEndpoints.rideById(original.rideId));
+      if (isClosed || !identical(activeRide.value, original)) return;
+      final row = response.data['data'] as Map<String, dynamic>;
+      final saved = ActiveRideModel.fromJson(row);
+      if (saved.rideId != original.rideId || saved.driverId != original.driverId ||
+          saved.requestId != original.requestId || row['ride_status'] != saved.rideStatus) {
+        return;
+      }
+      _statusUncertain = false;
+      if (saved.rideStatus == 'completed') {
+        await _handleRideCompleted(saved);
+      } else if (saved.rideStatus == 'cancelled') {
+        await _handleRideCancelled(message: 'أُلغيت الرحلة');
+      } else {
+        activeRide.value = saved;
+      }
+    } catch (_) {
+      if (!isClosed && identical(activeRide.value, original)) {
+        _statusUncertain = true;
+      }
+    }
+  }
+
   /// تحديث حالة الرحلة عبر PATCH /api/v1/rides/:id/status
   Future<void> updateRideStatus(
     String nextStatus, {
@@ -270,6 +312,14 @@ class RideController extends GetxController {
     isUpdatingStatus.value = true;
 
     try {
+      if (_statusUncertain) {
+        await _reconcileStatus(current);
+        if (_statusUncertain) _showErrorSnackbar('تعذر التحقق من آخر قرار، أعد الاتصال أولاً');
+        if (!_statusUncertain && activeRide.value?.rideStatus == current.rideStatus) {
+          _showSuccessSnackbar('تم التحقق من الحالة، يمكنك إعادة المحاولة الآن');
+        }
+        return;
+      }
       final payload = <String, dynamic>{'ride_status': nextStatus};
       if (cancellationReason != null && cancellationReason.trim().isNotEmpty) {
         payload['cancellation_reason'] = cancellationReason.trim();
@@ -294,7 +344,14 @@ class RideController extends GetxController {
         _showSuccessSnackbar(_statusTransitionMessage(updatedRide.rideStatus));
       }
     } catch (error) {
-      _showErrorSnackbar(DioClient.extractErrorMessage(error));
+      if (activeRide.value?.rideId != current.rideId) return;
+      _statusUncertain = true;
+      await _reconcileStatus(current);
+      if (activeRide.value?.rideStatus == current.rideStatus) {
+        _showErrorSnackbar(_statusUncertain
+            ? 'تعذر تأكيد العملية. سنتحقق من الخادم قبل إعادة المحاولة'
+            : DioClient.extractErrorMessage(error));
+      }
     } finally {
       isUpdatingStatus.value = false;
     }
@@ -305,40 +362,11 @@ class RideController extends GetxController {
     final ride = activeRide.value;
     if (ride == null || !ride.isActive) return;
 
-    double lat = DriverHomeController.defaultIbbLat;
-    double lng = DriverHomeController.defaultIbbLng;
-    double heading = 0.0;
-    double speedKmh = 0.0;
-
-    if (Get.isRegistered<DriverHomeController>()) {
-      final homeCtrl = Get.find<DriverHomeController>();
-      lat = homeCtrl.currentLat.value;
-      lng = homeCtrl.currentLng.value;
-      heading = homeCtrl.currentHeading.value;
-      speedKmh = homeCtrl.currentSpeedKmh.value;
-    }
-
-    recalculateActiveRideProximity(lat, lng);
-
-    final sent = _socketService.sendDriverLocation(
-      rideId: ride.rideId,
-      latitude: lat,
-      longitude: lng,
-      heading: heading,
-      speedKmh: speedKmh,
-    );
-    if (!sent) {
-      // احتياطي HTTP عند انقطاع Socket مؤقتاً
-      unawaited(
-        _dioClient
-            .put(
-              ApiEndpoints.driverLocation,
-              data: {'latitude': lat, 'longitude': lng, 'heading': heading},
-            )
-            .then<void>((_) {}, onError: (_) {}),
-      );
-    }
-    rideLocationBroadcastCount.value += 1;
+    if (!Get.isRegistered<DriverHomeController>()) return;
+    final home = Get.find<DriverHomeController>();
+    if (!home.hasFreshLocation.value) return;
+    recalculateActiveRideProximity(home.currentLat.value, home.currentLng.value);
+    unawaited(home.sendLocationNow(manual: false));
   }
 
   /// حساب المسافة الحقيقية (Haversine) والـ ETA وإطلاق تنبيه الاقتراب (< 200 متر)
@@ -550,6 +578,7 @@ class RideController extends GetxController {
 
   void _startActiveRideLocationBroadcast() {
     _stopActiveRideLocationBroadcast();
+    _statusUncertain = false;
     rideLocationBroadcastCount.value = 0;
     emitActiveRideLocationNow();
     // بث دوري حقيقي كل 3 ثوانٍ بالإضافة للبث الفوري عند حركة GPS كل 5 أمتار
@@ -568,6 +597,8 @@ class RideController extends GetxController {
   }
 
   Future<void> _handleRideCompleted(ActiveRideModel completedRide) async {
+    if (activeRide.value?.rideId != completedRide.rideId || isClosed) return;
+    _statusUncertain = false;
     _stopActiveRideLocationBroadcast();
     activeRide.value = null;
     _socketService.clearActiveRideRoom();

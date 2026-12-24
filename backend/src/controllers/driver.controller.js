@@ -17,6 +17,9 @@ const getMyProfile = asyncHandler(async (req, res) => {
 
 const updateMyProfile = asyncHandler(async (req, res) => {
   const updated = await driverService.updateMyDriverProfile(req.user.userId, req.body);
+  getIo()?.to('admin:drivers').emit('notification:new', {
+    data: { kind: 'driver_onboarding', action: 'profile_updated', driver_id: req.user.userId }
+  });
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم تحديث بيانات رخصة السائق بنجاح',
@@ -71,7 +74,7 @@ const uploadMyDocument = asyncHandler(async (req, res) => {
 
 const updateMyAvailability = asyncHandler(async (req, res) => {
   const result = await driverService.updateMyAvailability(req.user.userId, req.body);
-  getIo()?.to('admin:live-map').emit('driver:availability:update', result);
+  getIo()?.to('admin:live-map').to('admin:drivers').emit('driver:availability:update', result);
   return sendSuccess(res, {
     statusCode: 200,
     message: 'تم تحديث حالة توفر السائق بنجاح',

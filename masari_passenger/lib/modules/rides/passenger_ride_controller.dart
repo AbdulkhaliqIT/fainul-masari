@@ -181,18 +181,70 @@ class PassengerRideController extends GetxController {
   int _dropoffRevision = 0;
   int _searchRevision = 0;
   int _rideStateRevision = 0;
-  DateTime? _lastDriverLocationTime;
+  final lastDriverLocationTime = Rxn<DateTime>();
+  final _expired = false.obs;
+  Timer? _locationExpiry;
+  Worker? _connectionWorker;
+  bool _disconnected = false;
+
+  bool get trackingConnected => _socketService.isConnected.value;
+  bool get hasLiveFix => lastDriverLocationTime.value != null &&
+      trackingConnected && !_expired.value;
+
+  static bool validReading(double lat, double lng, DateTime? at, DateTime now) =>
+      at != null && lat.isFinite && lng.isFinite && lat.abs() <= 90 &&
+      lng.abs() <= 180 && (lat != 0 || lng != 0) &&
+      !at.isBefore(now.subtract(const Duration(minutes: 1))) &&
+      !at.isAfter(now.add(const Duration(minutes: 1)));
+
+  Future<void> _restoreAfterReconnect() async {
+    final previous = activeRide.value;
+    if (previous == null) {
+      await checkActiveRide();
+      return;
+    }
+    final revision = _rideStateRevision;
+    try {
+      final res = await _dioClient.get(ApiEndpoints.rideById(previous.rideId));
+      if (isClosed || revision != _rideStateRevision ||
+          activeRide.value?.rideId != previous.rideId) {
+        return;
+      }
+      final data = res.data['data'] as Map<String, dynamic>;
+      final saved = PassengerActiveRideModel.fromJson(data);
+      if (saved.rideId != previous.rideId || saved.requestId != previous.requestId) return;
+      if (saved.isActive) {
+        activeRide.value = saved;
+      } else {
+        _socketService.onRideStatusUpdated?.call(data);
+      }
+    } catch (_) {
+      if (!isClosed && revision == _rideStateRevision) {
+        _showInfo('تعذر استعادة حالة الرحلة، اضغط تحديث الحالة');
+      }
+    }
+  }
 
   @override
   void onInit() {
     super.onInit();
     _bindSocketListeners();
+    _connectionWorker = ever(_socketService.isConnected, (connected) {
+      if (!connected) {
+        _disconnected = true;
+      } else if (_disconnected) {
+        _disconnected = false;
+        unawaited(_restoreAfterReconnect());
+      }
+    });
     unawaited(_initialize());
   }
 
   @override
   void onClose() {
     _driversTimer?.cancel();
+    _locationExpiry?.cancel();
+    _connectionWorker?.dispose();
     _socketService.clearActiveRideRoom();
     super.onClose();
   }
@@ -389,7 +441,8 @@ class PassengerRideController extends GetxController {
               timeLimit: Duration(seconds: 4),
             ),
           );
-          if (_isInsideYemen(pos.latitude, pos.longitude)) {
+          if (_isInsideYemen(pos.latitude, pos.longitude) &&
+              validReading(pos.latitude, pos.longitude, pos.timestamp, DateTime.now())) {
             resolvedLat = double.parse(pos.latitude.toStringAsFixed(6));
             resolvedLng = double.parse(pos.longitude.toStringAsFixed(6));
             gpsAvailable = true;
@@ -413,8 +466,13 @@ class PassengerRideController extends GetxController {
     focusLng.value = resolvedLng;
     cameraRecenterTrigger.value += 1;
 
-    // زر GPS اليدوي يُعدّ تثبيتاً صريحاً لنقطة الانطلاق
-    if (forceManual) _afterPickupFixed();
+    if (forceManual && gpsAvailable) _afterPickupFixed();
+    if (!gpsAvailable) {
+      selectionMode.value = SelectionMode.pickup;
+      pickupAddress.value = 'حدد نقطة الانطلاق يدويًا (GPS غير متاح)';
+      isResolvingPickup.value = false;
+      return;
+    }
 
     isResolvingPickup.value = true;
     pickupAddress.value = 'جاري تحديد اسم المعلم...';
@@ -425,9 +483,7 @@ class PassengerRideController extends GetxController {
         resolvedLng,
       );
       if (!isClosed && revision == _pickupRevision) {
-        pickupAddress.value = gpsAvailable
-            ? resolvedAddr
-            : 'حدد نقطة الانطلاق يدويًا (GPS غير متاح)';
+        pickupAddress.value = resolvedAddr;
       }
     } finally {
       if (!isClosed && revision == _pickupRevision) {
@@ -717,6 +773,7 @@ class PassengerRideController extends GetxController {
         }
       }
       if (requestData == null) {
+        _resetLiveTrackingState();
         activeRide.value = null;
         pendingRequest.value = null;
         _socketService.clearActiveRideRoom();
@@ -861,7 +918,9 @@ class PassengerRideController extends GetxController {
   }
 
   void _resetLiveTrackingState() {
-    _lastDriverLocationTime = null;
+    _locationExpiry?.cancel();
+    _expired.value = false;
+    lastDriverLocationTime.value = null;
     liveDriverLat.value = null;
     liveDriverLng.value = null;
     liveDriverHeading.value = 0.0;
@@ -929,18 +988,23 @@ class PassengerRideController extends GetxController {
         return;
       }
       final timestamp = DateTime.tryParse(data['timestamp']?.toString() ?? '');
-      if (timestamp != null) {
-        if (_lastDriverLocationTime != null && !timestamp.isAfter(_lastDriverLocationTime!)) {
+      final lat = data['lat'];
+      final lng = data['lng'];
+      final previous = lastDriverLocationTime.value;
+      final now = DateTime.now();
+      if (lat is! num || lng is! num || timestamp == null ||
+          !validReading(lat.toDouble(), lng.toDouble(), timestamp, now) ||
+          (previous != null && !timestamp.isAfter(previous))) {
           return;
         }
-        _lastDriverLocationTime = timestamp;
-      }
-      final lat = (data['lat'] is num) ? (data['lat'] as num).toDouble() : null;
-      final lng = (data['lng'] is num) ? (data['lng'] as num).toDouble() : null;
-      if (lat != null && lng != null) {
-        liveDriverLat.value = lat;
-        liveDriverLng.value = lng;
-      }
+      lastDriverLocationTime.value = timestamp;
+      _expired.value = false;
+      _locationExpiry?.cancel();
+      _locationExpiry = Timer(timestamp.add(const Duration(minutes: 1)).difference(now), () {
+        _expired.value = true;
+      });
+      liveDriverLat.value = lat.toDouble();
+      liveDriverLng.value = lng.toDouble();
       if (data['heading'] is num) {
         liveDriverHeading.value = (data['heading'] as num).toDouble();
       }

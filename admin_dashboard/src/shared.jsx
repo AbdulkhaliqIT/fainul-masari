@@ -42,8 +42,17 @@ export function useResource(path) {
   }, [reload]);
   useEffect(() => {
     if (!/^\/admin\/(drivers|documents|vehicles)(?:[/?]|$)/.test(path || '')) return;
-    window.addEventListener('masari:onboarding', reload);
-    return () => window.removeEventListener('masari:onboarding', reload);
+    const driverId = path.match(/^\/admin\/drivers\/(\d+)$/)?.[1];
+    const refresh = event => {
+      const owner = event.detail?.driver_id ?? event.detail?.user_id;
+      if (!driverId || String(owner) === driverId) reload();
+    };
+    const events = ['masari:onboarding'];
+    if (path.startsWith('/admin/drivers')) {
+      events.push('masari:availability:update', 'masari:ride:update');
+    }
+    events.forEach(name => window.addEventListener(name, refresh));
+    return () => events.forEach(name => window.removeEventListener(name, refresh));
   }, [path, reload]);
   return {...state, reload};
 }

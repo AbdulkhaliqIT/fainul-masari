@@ -24,6 +24,7 @@ class AuthController extends GetxController {
   final RxBool isLoading = false.obs;
   final RxBool isRefreshingStatus = false.obs;
   Worker? _connectionWorker;
+  bool _refreshQueued = false;
 
   @override
   void onInit() {
@@ -192,7 +193,11 @@ class AuthController extends GetxController {
 
   /// تحديث بيانات السائق وحالة اعتماده عبر GET /api/v1/auth/me
   Future<void> refreshDriverStatus({bool showFeedback = true}) async {
-    if (isRefreshingStatus.value) return;
+    if (isRefreshingStatus.value) {
+      // An approval may arrive while an earlier document notification is loading.
+      _refreshQueued = true;
+      return;
+    }
     isRefreshingStatus.value = true;
 
     try {
@@ -239,6 +244,10 @@ class AuthController extends GetxController {
       }
     } finally {
       isRefreshingStatus.value = false;
+      if (_refreshQueued && !isClosed && currentUser.value != null) {
+        _refreshQueued = false;
+        await refreshDriverStatus(showFeedback: false);
+      }
     }
   }
 
@@ -376,6 +385,7 @@ class AuthController extends GetxController {
     await prefs.remove(StorageKeys.userData);
     await prefs.remove(StorageKeys.defaultVehicleId);
     currentUser.value = null;
+    _refreshQueued = false;
     SocketService().disconnect();
     if (Get.isRegistered<RideController>()) {
       Get.delete<RideController>(force: true);

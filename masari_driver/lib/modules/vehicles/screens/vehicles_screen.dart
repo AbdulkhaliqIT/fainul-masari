@@ -347,13 +347,13 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
   final _colorController = TextEditingController();
   final _capacityController = TextEditingController(text: '4');
 
-  late int _selectedCategoryId;
+  int? _selectedCategoryId;
 
   @override
   void initState() {
     super.initState();
     final cats = widget.controller.categories;
-    _selectedCategoryId = cats.isNotEmpty ? cats.first.categoryId : 1;
+    _selectedCategoryId = cats.firstOrNull?.categoryId;
     final vehicle = widget.vehicle;
     if (vehicle != null) {
       _selectedCategoryId = vehicle.categoryId;
@@ -377,13 +377,22 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
     super.dispose();
   }
 
+  VehicleCategoryModel? get _effectiveCategory {
+    final options = widget.controller.categories;
+    if (_selectedCategoryId == null) return options.firstOrNull;
+    return options.where((c) => c.categoryId == _selectedCategoryId).firstOrNull;
+  }
+
   Future<void> _submit() async {
+    if (widget.controller.categories.isEmpty) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     FocusScope.of(context).unfocus();
 
+    final category = _effectiveCategory;
+    if (category == null) return;
     final ok = await widget.controller.addVehicle(
       vehicleId: widget.vehicle?.vehicleId,
-      categoryId: _selectedCategoryId,
+      categoryId: category.categoryId,
       plateNumber: _plateController.text,
       make: _makeController.text,
       model: _modelController.text,
@@ -436,12 +445,17 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
               // فئة المركبة (category_id)
               Obx(() {
                 final cats = widget.controller.categories;
-                final currentValue = cats.any((c) => c.categoryId == _selectedCategoryId)
-                    ? _selectedCategoryId
-                    : (cats.isNotEmpty ? cats.first.categoryId : 1);
-
+                if (cats.isEmpty) {
+                  final error = widget.controller.categoryError.value;
+                  return error.isEmpty ? const LinearProgressIndicator() : Column(children: [
+                    Text(error),
+                    TextButton(onPressed: widget.controller.fetchCategories, child: const Text('إعادة تحميل الفئات')),
+                  ]);
+                }
                 return DropdownButtonFormField<int>(
-                  initialValue: currentValue,
+                  initialValue: _effectiveCategory?.categoryId,
+                  isExpanded: true,
+                  validator: (value) => _effectiveCategory == null ? 'اختر فئة متاحة' : null,
                   decoration: const InputDecoration(
                     labelText: 'فئة المركبة',
                     prefixIcon: Icon(Icons.category_outlined),
@@ -579,8 +593,9 @@ class _AddVehicleBottomSheetState extends State<_AddVehicleBottomSheet> {
                       ),
                       validator: (val) {
                         final cap = int.tryParse(val?.trim() ?? '');
-                        if (cap == null || cap < 1 || cap > 20) {
-                          return '1 - 20';
+                        final limit = _effectiveCategory?.maxCapacity ?? 20;
+                        if (cap == null || cap < 1 || cap > limit) {
+                          return '1 - $limit';
                         }
                         return null;
                       },
